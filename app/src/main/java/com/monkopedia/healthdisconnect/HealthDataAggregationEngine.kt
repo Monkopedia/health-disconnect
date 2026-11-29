@@ -5,6 +5,7 @@ import com.monkopedia.healthdisconnect.model.AggregationMode
 import com.monkopedia.healthdisconnect.model.BucketSize
 import com.monkopedia.healthdisconnect.model.DataView
 import com.monkopedia.healthdisconnect.model.MetricChartSettings
+import com.monkopedia.healthdisconnect.model.RecordSelection
 import com.monkopedia.healthdisconnect.model.TimeWindow
 import com.monkopedia.healthdisconnect.model.UnitPreference
 import java.time.temporal.ChronoUnit
@@ -104,6 +105,7 @@ class DefaultHealthDataAggregationEngine(
             val baseLabel = PermissionsViewModel.recordLabel(cls)
             val label = measurementExtractor.metricLabel(cls, selection.metricKey) ?: baseLabel
             AggregationMetricSelection(
+                selection = selection,
                 recordClass = cls,
                 label = label,
                 metricKey = selection.metricKey,
@@ -156,7 +158,8 @@ class DefaultHealthDataAggregationEngine(
                     peakValue = measurements.maxOf { it.value },
                     minValue = measurements.minOf { it.value },
                     averageValue = measurements.map { it.value }.average(),
-                    settings = selection.metricSettings
+                    settings = selection.metricSettings,
+                    selection = selection.selection
                 )
             }
             .take(HealthDataModel.MAX_CHART_SERIES)
@@ -186,6 +189,7 @@ class DefaultHealthDataAggregationEngine(
             val baseLabel = PermissionsViewModel.recordLabel(cls)
             val label = measurementExtractor.metricLabel(cls, selection.metricKey) ?: baseLabel
             StreamingMetricState(
+                selection = selection,
                 recordClass = cls,
                 label = label,
                 metricSettings = selection.metricSettings ?: metricDefaultsFromView(view),
@@ -361,7 +365,8 @@ class DefaultHealthDataAggregationEngine(
                 minValue = state.minValue ?: 0.0,
                 averageValue = state.readingSum / state.readingCount,
                 settings = state.metricSettings,
-                fromDailyTotals = state.fromDailyTotals
+                fromDailyTotals = state.fromDailyTotals,
+                selection = state.selection
             )
         }
     }
@@ -401,6 +406,7 @@ class DefaultHealthDataAggregationEngine(
         minValue: Double,
         averageValue: Double,
         settings: MetricChartSettings,
+        selection: RecordSelection,
         fromDailyTotals: Boolean = false
     ): HealthDataModel.MetricSeries {
         fun applySmoothing(points: List<HealthDataModel.MetricPoint>): List<HealthDataModel.MetricPoint> =
@@ -428,7 +434,8 @@ class DefaultHealthDataAggregationEngine(
             },
             bandTimesAreDays = fromDailyTotals,
             bucketSize = settings.bucketSize,
-            aggregation = settings.aggregation
+            aggregation = settings.aggregation,
+            selection = selection
         )
     }
 
@@ -468,6 +475,7 @@ class DefaultHealthDataAggregationEngine(
     }
 
     private data class StreamingMetricState(
+        val selection: RecordSelection,
         val recordClass: KClass<out Record>,
         val label: String,
         val metricSettings: MetricChartSettings,
@@ -484,6 +492,7 @@ class DefaultHealthDataAggregationEngine(
     )
 
     private data class AggregationMetricSelection(
+        val selection: RecordSelection,
         val recordClass: KClass<out Record>,
         val label: String,
         val metricKey: String?,
