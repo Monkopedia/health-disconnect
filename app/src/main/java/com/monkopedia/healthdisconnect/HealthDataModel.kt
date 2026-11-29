@@ -799,7 +799,12 @@ class HealthDataModel @JvmOverloads constructor(
          */
         val bandTimes: List<BandExtremeTimes>? = null,
         /** [bandTimes] are the days of daily totals, so they name a day, not a time of day. */
-        val bandTimesAreDays: Boolean = false
+        val bandTimesAreDays: Boolean = false,
+        /**
+         * The view's selection this series was aggregated from. A selection with no data has no
+         * series, so the list of series does not line up with the view's selections by position.
+         */
+        val selection: RecordSelection? = null
     ) {
         /** True when this series carries a min–max envelope to draw around its avg line. */
         val hasBand: Boolean get() = bandMin != null && bandMax != null

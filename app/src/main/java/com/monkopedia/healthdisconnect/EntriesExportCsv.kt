@@ -80,7 +80,9 @@ fun buildAggregatedEntriesCsv(
     )
 
     seriesList.forEachIndexed { index, series ->
-        val selection = view.records.getOrNull(index)
+        // Each series names its own selection: a metric with no data has no series, so pairing
+        // them with view.records by index would describe later series as an earlier metric.
+        val selection = series.selection
         val settings = metricSettingsForExport(view, selection)
         if (series.points.isEmpty()) {
             rows += listOf(
