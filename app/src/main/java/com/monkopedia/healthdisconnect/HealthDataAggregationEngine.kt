@@ -61,6 +61,29 @@ typealias DailyTotalsReader = suspend (
     bucketSize: BucketSize
 ) -> List<MetricMeasurement>?
 
+/**
+ * Which of a view's series appear, the one rule both aggregation paths apply so the chart, readout,
+ * share image, widget and CSV agree: in selection order, drop the selections without data, then
+ * keep the first [maxSeries]. [series] has one entry per selection, null when it has no data.
+ *
+ * While streaming, a selection with no data yet that is still being read ([pending]) may get data,
+ * and would then take a slot ahead of every later series. So it holds its slot without showing:
+ * a series appears only once nothing can displace it, and never disappears again. Once nothing is
+ * pending the result is exactly the batch one.
+ */
+internal fun <T : Any> shownSeries(
+    series: List<T?>,
+    maxSeries: Int,
+    pending: (index: Int) -> Boolean = { false }
+): List<T> = buildList {
+    var slotsHeld = 0
+    for ((index, entry) in series.withIndex()) {
+        if (slotsHeld == maxSeries) break
+        if (entry != null) add(entry)
+        if (entry != null || pending(index)) slotsHeld++
+    }
+}
+
 class DefaultHealthDataAggregationEngine(
     private val measurementExtractor: HealthRecordMeasurementExtractor
 ) : HealthDataAggregationEngine {
@@ -115,8 +138,8 @@ class DefaultHealthDataAggregationEngine(
 
         if (selectedMetrics.isEmpty()) return emptyList()
 
-        return selectedMetrics
-            .mapNotNull { selection ->
+        val series = selectedMetrics
+            .map { selection ->
                 val measurements = records
                     .asSequence()
                     .filter { selection.recordClass.isInstance(it) }
@@ -131,7 +154,7 @@ class DefaultHealthDataAggregationEngine(
                         viewWindowStart == null || !measurement.timestamp.isBefore(viewWindowStart)
                     }
                     .toList()
-                if (measurements.isEmpty()) return@mapNotNull null
+                if (measurements.isEmpty()) return@map null
 
                 val mode = selection.metricSettings.aggregation
                 val grouped = measurements
@@ -162,7 +185,7 @@ class DefaultHealthDataAggregationEngine(
                     selection = selection.selection
                 )
             }
-            .take(HealthDataModel.MAX_CHART_SERIES)
+        return shownSeries(series, HealthDataModel.MAX_CHART_SERIES)
     }
 
     override fun aggregateMetricSeries(view: DataView, records: List<Record>): HealthDataModel.MetricSeries? {
@@ -195,7 +218,7 @@ class DefaultHealthDataAggregationEngine(
                 metricSettings = selection.metricSettings ?: metricDefaultsFromView(view),
                 metricKey = selection.metricKey
             )
-        }.take(maxSeries)
+        }
 
         if (selectedByType.isEmpty()) {
             trySend(emptyList())
@@ -256,12 +279,19 @@ class DefaultHealthDataAggregationEngine(
                     "Failed to read totals for ${metricState.recordClass.simpleName} (${exception.errorLabel()})"
                 )
             }
-            trySend(buildStreamingSeries(selectedByType))
+            metricState.read = true
+            trySend(buildStreamingSeries(selectedByType, maxSeries))
             return true
         }
 
+        /** Already behind [maxSeries] series with data, so nothing [metricState] reads could show. */
+        fun crowdedOut(metricState: StreamingMetricState) =
+            selectedByType.takeWhile { it !== metricState }.count { it.buckets.isNotEmpty() } >= maxSeries
+
         selectedByType.groupBy { it.recordClass }.forEach { (recordClass, statesForClass) ->
-            val rawStates = statesForClass.filterNot { foldDailyTotals(it) }
+            val (skipped, wanted) = statesForClass.partition(::crowdedOut)
+            skipped.forEach { it.read = true }
+            val rawStates = wanted.filterNot { foldDailyTotals(it) }
             if (rawStates.isEmpty()) return@forEach
             try {
                 pageReader(recordClass, queryStart, now) { pageRecords ->
@@ -278,7 +308,7 @@ class DefaultHealthDataAggregationEngine(
                             fold(metricState, measurement)
                         }
                     }
-                    trySend(buildStreamingSeries(selectedByType))
+                    trySend(buildStreamingSeries(selectedByType, maxSeries))
                 }
             } catch (exception: Exception) {
                 if (exception is CancellationException) {
@@ -290,8 +320,9 @@ class DefaultHealthDataAggregationEngine(
                     "Failed to read aggregation data for ${recordClass.simpleName} (${exception.errorLabel()})"
                 )
             }
+            rawStates.forEach { it.read = true }
         }
-        send(buildStreamingSeries(selectedByType))
+        send(buildStreamingSeries(selectedByType, maxSeries))
     }
 
     companion object {
@@ -347,9 +378,12 @@ class DefaultHealthDataAggregationEngine(
         return measurementExtractor.extractMeasurement(record, unitPreference, metricKey)
     }
 
-    private fun buildStreamingSeries(states: List<StreamingMetricState>): List<HealthDataModel.MetricSeries> {
-        return states.mapNotNull { state ->
-            if (state.buckets.isEmpty()) return@mapNotNull null
+    private fun buildStreamingSeries(
+        states: List<StreamingMetricState>,
+        maxSeries: Int
+    ): List<HealthDataModel.MetricSeries> {
+        val series = states.map { state ->
+            if (state.buckets.isEmpty()) return@map null
             val mode = state.metricSettings.aggregation
             val instants = state.buckets.keys.toList()
             val aggregated = instants.map { instant ->
@@ -369,6 +403,7 @@ class DefaultHealthDataAggregationEngine(
                 selection = state.selection
             )
         }
+        return shownSeries(series, maxSeries) { index -> !states[index].read }
     }
 
     /** A min/max/avg series' per-bucket envelope, and when each bucket's max and min were read. */
@@ -488,7 +523,9 @@ class DefaultHealthDataAggregationEngine(
         var readingSum: Double = 0.0,
         var readingCount: Int = 0,
         /** Served from Health Connect's daily totals: each value is a whole day, not a reading. */
-        var fromDailyTotals: Boolean = false
+        var fromDailyTotals: Boolean = false,
+        /** Finished reading (or skipped): no more data can arrive, so an empty series stays empty. */
+        var read: Boolean = false
     )
 
     private data class AggregationMetricSelection(
