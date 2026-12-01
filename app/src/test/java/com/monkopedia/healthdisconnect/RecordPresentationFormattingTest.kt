@@ -1,12 +1,14 @@
 package com.monkopedia.healthdisconnect
 
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
+import com.monkopedia.healthdisconnect.model.UnitPreference
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.TimeZone
@@ -147,5 +149,45 @@ class RecordPresentationFormattingTest {
         } finally {
             java.util.Locale.setDefault(previous)
         }
+    }
+
+    // #106: "ms" is the extractor's label for heart-rate variability (milliseconds). Every surface
+    // that shows a unit - chart axis labels, widget, share image (formatValueWithUnit) and the
+    // chart readout (formatExactValueWithUnit) - resolves it through the same abbreviation table.
+    @Test
+    fun heartRateVariability_rendersMillisecondsNotMetresPerSecond() {
+        val previous = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.US)
+        try {
+            assertEquals("45 ms", formatValueWithUnit(45.0, "ms"))
+            assertEquals("45 ms", formatValueWithUnit(45.0, "milliseconds"))
+            assertEquals("45.3 ms", formatExactValueWithUnit(45.3, "ms"))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun heartRateVariability_recordRendersMillisecondsThroughEntryPaths() {
+        val record = HeartRateVariabilityRmssdRecord(
+            time = Instant.parse("2026-02-23T10:00:00Z"),
+            zoneOffset = ZoneOffset.UTC,
+            heartRateVariabilityMillis = 45.0,
+            metadata = Metadata.manualEntry()
+        )
+        // The series unit every chart/widget/share surface formats is the extractor's unitLabel.
+        val measurement = requireNotNull(
+            DefaultHealthRecordMeasurementExtractor().extractMeasurement(record, UnitPreference.AUTO)
+        )
+        assertEquals("ms", measurement.unitLabel)
+        assertEquals("45 ms", formatValueWithUnit(measurement.value, measurement.unitLabel))
+        assertEquals("45 ms", recordPrimaryValueLabel(record))
+    }
+
+    @Test
+    fun formatValueWithUnit_keepsSpeedAliasesAsMetresPerSecond() {
+        // Health Connect's Velocity.toString() title for metres per second.
+        assertEquals("3 m/s", formatValueWithUnit(3.0, "meters/sec"))
+        assertEquals("3 m/s", formatValueWithUnit(3.0, "mps"))
     }
 }

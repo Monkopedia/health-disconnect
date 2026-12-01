@@ -335,7 +335,9 @@ private fun abbreviateUnit(unit: String): String {
         "miles", "mile", "mi" -> "mi"
         "kilometers", "kilometer", "km" -> "km"
         "meters", "meter", "m" -> "m"
-        "meterspersecond", "meterssec", "mps", "ms" -> "m/s"
+        // "ms" is milliseconds (heart-rate variability), never metres per second.
+        "milliseconds", "millisecond", "ms" -> "ms"
+        "meterspersecond", "meterssec", "mps" -> "m/s"
         "kilometersperhour", "kmh" -> "km/h"
         "milesperhour", "milesh", "mph" -> "mph"
         "liters", "liter", "litres", "litre", "l" -> "L"
