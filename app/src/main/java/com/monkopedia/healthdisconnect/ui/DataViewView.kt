@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.records.Record
 import com.monkopedia.healthdisconnect.DataViewAdapterViewModel
+import com.monkopedia.healthdisconnect.DefaultHealthRecordMeasurementExtractor
 import com.monkopedia.healthdisconnect.EntriesExportMode
 import com.monkopedia.healthdisconnect.HealthDataModel
 import com.monkopedia.healthdisconnect.GraphSharePreferences
@@ -72,7 +73,6 @@ import com.monkopedia.healthdisconnect.widgetBindingsFlow
 import com.monkopedia.healthdisconnect.writeGraphSharePng
 import com.monkopedia.healthdisconnect.writeEntriesCsvToCache
 import org.koin.androidx.compose.koinViewModel
-import com.monkopedia.healthdisconnect.recordDetailsText
 import com.monkopedia.healthdisconnect.model.BucketSize
 import com.monkopedia.healthdisconnect.model.ChartRange
 import com.monkopedia.healthdisconnect.model.ChartSettings
@@ -193,6 +193,7 @@ fun DataViewView(
     val isEditing =
         rememberSaveable(view!!.id) { mutableStateOf(!info.isConfigValid || !view.isConfigValid) }
     var selectedEntryForDetails by remember(view!!.id) { mutableStateOf<Record?>(null) }
+    val entryDetailsMeasurementExtractor = remember { DefaultHealthRecordMeasurementExtractor() }
     var showAddMetricDialog by rememberSaveable(view!!.id) { mutableStateOf(false) }
     var showDeleteViewConfirmation by rememberSaveable(view!!.id) { mutableStateOf(false) }
     var replaceMetricTargetKey by rememberSaveable(view!!.id) { mutableStateOf<String?>(null) }
@@ -966,7 +967,11 @@ fun DataViewView(
     }
 
     selectedEntryForDetails?.let { record ->
-        val details = recordDetailsText(record)
+        val details = recordDetailsTextForView(
+            view = view!!,
+            record = record,
+            measurementExtractor = entryDetailsMeasurementExtractor
+        )
         LaunchedEffect(record) {
             if (Log.isLoggable(ENTRY_DETAILS_LOG_TAG, Log.DEBUG)) {
                 Log.d(ENTRY_DETAILS_LOG_TAG, details)

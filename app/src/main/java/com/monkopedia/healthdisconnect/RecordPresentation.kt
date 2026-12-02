@@ -39,6 +39,7 @@ import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.WheelchairPushesRecord
+import com.monkopedia.healthdisconnect.model.UnitPreference
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -82,16 +83,18 @@ fun formatExactValueWithUnit(value: Double, unit: String?): String {
     val normalizedUnit = unit?.trim().takeUnless { it.isNullOrBlank() }
     if (normalizedUnit != null && isMinuteUnit(normalizedUnit)) return formatMinutesWithUnit(value)
     val abbreviatedUnit = normalizedUnit?.let(::abbreviateUnit)
+    // Collapse IEEE -0.0 so NumberFormat never prints "-0".
+    val normalizedValue = if (value == 0.0) 0.0 else value
     val format = java.text.NumberFormat.getNumberInstance().apply {
-        maximumFractionDigits = if (!value.isFinite() || value == floor(value)) {
+        maximumFractionDigits = if (!normalizedValue.isFinite() || normalizedValue == floor(normalizedValue)) {
             0
         } else {
-            val integerDigits = floor(log10(abs(value))).toInt() + 1
+            val integerDigits = floor(log10(abs(normalizedValue))).toInt() + 1
             (3 - integerDigits).coerceIn(naturalFractionDigits(abbreviatedUnit), MAX_FRACTION_DIGITS)
         }
         roundingMode = java.math.RoundingMode.HALF_UP
     }
-    val number = format.format(value)
+    val number = format.format(normalizedValue).let { if (it == "-0") "0" else it }
     return when (abbreviatedUnit) {
         null -> number
         "%" -> "$number%"
@@ -108,10 +111,22 @@ private fun naturalFractionDigits(unit: String?): Int = when (unit) {
     else -> 1
 }
 
-fun recordDetailsText(record: Record): String {
+/**
+ * Entry Details (and the copied clipboard text) for [record].
+ *
+ * When [unitPreference] / [metricKey] match a view selection, the primary measurement field is
+ * formatted with the same extractor path as the entries list, so glucose reads mmol/L in both
+ * places under a metric view rather than mmol/L in the list and mg/dL in details.
+ */
+fun recordDetailsText(
+    record: Record,
+    unitPreference: UnitPreference = UnitPreference.AUTO,
+    measurementExtractor: HealthRecordMeasurementExtractor = DefaultHealthRecordMeasurementExtractor(),
+    metricKey: String? = null
+): String {
     val lines = mutableListOf<String>()
     lines += "Type: ${record::class.simpleName ?: "Record"}"
-    val fields = recordDetailFields(record)
+    val fields = recordDetailFields(record, unitPreference, measurementExtractor, metricKey)
     if (fields.isNotEmpty()) {
         lines += ""
         fields.forEach { (name, value) ->
@@ -218,7 +233,23 @@ fun recordPrimaryValueLabel(record: Record): String? {
     }
 }
 
-private fun recordDetailFields(record: Record): List<Pair<String, Any>> {
+private fun recordDetailFields(
+    record: Record,
+    unitPreference: UnitPreference,
+    measurementExtractor: HealthRecordMeasurementExtractor,
+    metricKey: String?
+): List<Pair<String, Any>> {
+    val base = recordDetailFieldsFixedUnits(record)
+    val measurement = measurementExtractor.extractMeasurement(record, unitPreference, metricKey)
+        ?: return base
+    val formatted = formatExactValueWithUnit(measurement.value, measurement.unitLabel)
+    // Overlay the view's unit onto the field the list shows, leaving other fields alone.
+    return base.map { (name, value) ->
+        if (name == measurement.sourceField) name to formatted else name to value
+    }
+}
+
+private fun recordDetailFieldsFixedUnits(record: Record): List<Pair<String, Any>> {
     return when (record) {
         is WeightRecord -> listOf("Time" to record.time, "Weight" to formatExactValueWithUnit(record.weight.inKilograms, "kg"))
         is StepsRecord -> listOf("StartTime" to record.startTime, "EndTime" to record.endTime, "Count" to record.count)

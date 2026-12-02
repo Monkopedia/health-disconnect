@@ -1,5 +1,6 @@
 package com.monkopedia.healthdisconnect
 
+import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.BoneMassRecord
 import androidx.health.connect.client.records.DistanceRecord
@@ -12,14 +13,19 @@ import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
 import androidx.health.connect.client.units.Volume
 import com.monkopedia.healthdisconnect.model.DataView
+import com.monkopedia.healthdisconnect.model.MetricChartSettings
+import com.monkopedia.healthdisconnect.model.RecordSelection
 import com.monkopedia.healthdisconnect.model.UnitPreference
+import com.monkopedia.healthdisconnect.model.ViewType
 import com.monkopedia.healthdisconnect.ui.formatRecordValuePreview
+import com.monkopedia.healthdisconnect.ui.recordDetailsTextForView
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
@@ -79,7 +85,8 @@ class RecordPresentationFormattingTest {
         assertEquals("12,345 ct", entriesRow(steps(12_345)))
         assertEquals("12,345", recordPrimaryValueLabel(steps(12_345)))
         val details = recordDetailsText(steps(12_345))
-        assertTrue(details, details.lines().contains("Count: 12,345"))
+        // Details overlay the extractor's "count" unit so Count matches the list row.
+        assertTrue(details, details.lines().contains("Count: 12,345 ct"))
     }
 
     @Test
@@ -193,7 +200,7 @@ class RecordPresentationFormattingTest {
     fun entriesRow_showsLargeValuesInFullWithoutScientificNotation() {
         assertEquals("987,654 ct", entriesRow(steps(987_654)))
         val stepDetails = recordDetailsText(steps(987_654))
-        assertTrue(stepDetails, stepDetails.lines().contains("Count: 987,654"))
+        assertTrue(stepDetails, stepDetails.lines().contains("Count: 987,654 ct"))
         val energy = TotalCaloriesBurnedRecord(
             startTime = start,
             startZoneOffset = ZoneOffset.UTC,
@@ -362,5 +369,39 @@ class RecordPresentationFormattingTest {
         // Health Connect's Velocity.toString() title for metres per second.
         assertEquals("3 m/s", formatValueWithUnit(3.0, "meters/sec"))
         assertEquals("3 m/s", formatValueWithUnit(3.0, "mps"))
+    }
+
+    // #150: Entry Details used fixed mg/dL while the list honored the view's mmol/L preference.
+    @Test
+    fun entryDetails_agreesWithEntriesList_forGlucoseUnderMetric() {
+        val record = BloodGlucoseRecord(
+            level = BloodGlucose.millimolesPerLiter(5.55),
+            time = start,
+            zoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry()
+        )
+        val view = DataView(
+            id = 0,
+            type = ViewType.CHART,
+            records = listOf(
+                RecordSelection(
+                    fqn = BloodGlucoseRecord::class.qualifiedName
+                        ?: error("BloodGlucoseRecord missing qualified name"),
+                    metricSettings = MetricChartSettings(unitPreference = UnitPreference.METRIC)
+                )
+            )
+        )
+        val extractor = DefaultHealthRecordMeasurementExtractor()
+        val listValue = formatRecordValuePreview(view, record, extractor)
+        val details = recordDetailsTextForView(view, record, extractor)
+        assertEquals("5.55 mmol/L", listValue)
+        assertTrue(details, details.lines().contains("Level: 5.55 mmol/L"))
+        assertFalse(details, details.contains("mg/dL"))
+    }
+
+    @Test
+    fun formatExactValueWithUnit_normalizesNegativeZero() {
+        assertEquals("0", formatExactValueWithUnit(-0.0, null))
+        assertEquals("0 mg/dL", formatExactValueWithUnit(-0.0, "mg/dL"))
     }
 }
