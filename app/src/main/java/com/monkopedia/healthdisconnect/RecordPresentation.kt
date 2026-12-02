@@ -83,18 +83,26 @@ fun formatExactValueWithUnit(value: Double, unit: String?): String {
     val normalizedUnit = unit?.trim().takeUnless { it.isNullOrBlank() }
     if (normalizedUnit != null && isMinuteUnit(normalizedUnit)) return formatMinutesWithUnit(value)
     val abbreviatedUnit = normalizedUnit?.let(::abbreviateUnit)
-    // Collapse IEEE -0.0 so NumberFormat never prints "-0".
-    val normalizedValue = if (value == 0.0) 0.0 else value
-    val format = java.text.NumberFormat.getNumberInstance().apply {
-        maximumFractionDigits = if (!normalizedValue.isFinite() || normalizedValue == floor(normalizedValue)) {
-            0
-        } else {
-            val integerDigits = floor(log10(abs(normalizedValue))).toInt() + 1
-            (3 - integerDigits).coerceIn(naturalFractionDigits(abbreviatedUnit), MAX_FRACTION_DIGITS)
-        }
-        roundingMode = java.math.RoundingMode.HALF_UP
+    val fractionDigits = if (!value.isFinite() || value == floor(value)) {
+        0
+    } else {
+        val integerDigits = floor(log10(abs(value))).toInt() + 1
+        (3 - integerDigits).coerceIn(naturalFractionDigits(abbreviatedUnit), MAX_FRACTION_DIGITS)
     }
-    val number = format.format(normalizedValue).let { if (it == "-0") "0" else it }
+    // Round before formatting so -0.0 and tiny negatives that round to zero print as "0" in every
+    // locale, whatever minus sign the locale uses.
+    val normalizedValue = if (value.isFinite() &&
+        BigDecimal.valueOf(value).setScale(fractionDigits, RoundingMode.HALF_UP).signum() == 0
+    ) {
+        0.0
+    } else {
+        value
+    }
+    val format = java.text.NumberFormat.getNumberInstance().apply {
+        maximumFractionDigits = fractionDigits
+        roundingMode = RoundingMode.HALF_UP
+    }
+    val number = format.format(normalizedValue)
     return when (abbreviatedUnit) {
         null -> number
         "%" -> "$number%"

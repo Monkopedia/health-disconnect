@@ -403,5 +403,16 @@ class RecordPresentationFormattingTest {
     fun formatExactValueWithUnit_normalizesNegativeZero() {
         assertEquals("0", formatExactValueWithUnit(-0.0, null))
         assertEquals("0 mg/dL", formatExactValueWithUnit(-0.0, "mg/dL"))
+        assertEquals("0", formatExactValueWithUnit(-0.0001, null))
+        assertEquals("0 kg", formatExactValueWithUnit(-0.0001, "kg"))
+    }
+
+    @Test
+    fun formatExactValueWithUnit_normalizesNegativeZeroWithNonAsciiMinus() {
+        Locale.setDefault(Locale.forLanguageTag("sv-SE"))
+        assertEquals("0", formatExactValueWithUnit(-0.0001, null))
+        assertEquals("0", formatExactValueWithUnit(-0.0, null))
+        // A real negative still keeps the locale's minus sign (U+2212 in sv-SE).
+        assertEquals("\u22122,5 kg", formatExactValueWithUnit(-2.5, "kg"))
     }
 }
