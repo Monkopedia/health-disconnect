@@ -10,12 +10,14 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.HealthConnectClient
@@ -576,6 +578,67 @@ abstract class BaseScreenRoborazziTest {
                 range = week
             )
         }
+    }
+
+    /** Issue #128: rows show exact values - a grouped large count and a sub-km distance. */
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun entriesRouteExactValuesScreen() {
+        val dataView = DataView(
+            id = 1,
+            type = ViewType.CHART,
+            records = listOf(
+                RecordSelection(StepsRecord::class.qualifiedName!!),
+                RecordSelection(DistanceRecord::class.qualifiedName!!)
+            ),
+        )
+        val viewModel = mockDataViewAdapterViewModel(
+            info = DataViewInfo(id = 1, name = "Walking"),
+            view = dataView
+        )
+        val healthDataModel = mockHealthDataModel()
+        val start = Instant.parse("2026-02-05T08:00:00Z")
+        val end = Instant.parse("2026-02-05T09:00:00Z")
+        val records = listOf<Record>(
+            StepsRecord(
+                startTime = start,
+                startZoneOffset = java.time.ZoneOffset.UTC,
+                endTime = end,
+                endZoneOffset = java.time.ZoneOffset.UTC,
+                count = 12_345,
+                metadata = Metadata.manualEntry()
+            ),
+            DistanceRecord(
+                startTime = start,
+                startZoneOffset = java.time.ZoneOffset.UTC,
+                endTime = end,
+                endZoneOffset = java.time.ZoneOffset.UTC,
+                distance = Length.meters(40.0),
+                metadata = Metadata.manualEntry()
+            ),
+            DistanceRecord(
+                startTime = start.minusSeconds(86_400),
+                startZoneOffset = java.time.ZoneOffset.UTC,
+                endTime = end.minusSeconds(86_400),
+                endZoneOffset = java.time.ZoneOffset.UTC,
+                distance = Length.meters(1_234.0),
+                metadata = Metadata.manualEntry()
+            )
+        )
+        every { healthDataModel.collectData(any(), any()) } returns flowOf(records)
+        val screen: @Composable () -> Unit = {
+            EntriesRouteScreen(
+                viewId = 1,
+                onBack = {},
+                viewModel = viewModel,
+                healthDataModel = healthDataModel
+            )
+        }
+        runComposeUiTest {
+            setContent { ScreenFrame(content = screen) }
+            onNodeWithTag("entries_item_row_${records.lastIndex}").assertIsDisplayed()
+        }
+        captureScreen("entries_route_exact_values", content = screen)
     }
 
     @Test
