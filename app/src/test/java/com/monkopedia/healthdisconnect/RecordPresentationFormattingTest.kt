@@ -1,7 +1,9 @@
 package com.monkopedia.healthdisconnect
 
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BoneMassRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.HydrationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
@@ -98,7 +100,65 @@ class RecordPresentationFormattingTest {
             distance = Length.kilometers(42.195),
             metadata = Metadata.manualEntry()
         )
-        assertEquals("42.2 km", entriesRow(distance))
+        // km keeps metre precision.
+        assertEquals("42.195 km", entriesRow(distance))
+    }
+
+    private fun distance(meters: Double) = DistanceRecord(
+        startTime = start,
+        startZoneOffset = ZoneOffset.UTC,
+        endTime = end,
+        endZoneOffset = ZoneOffset.UTC,
+        distance = Length.meters(meters),
+        metadata = Metadata.manualEntry()
+    )
+
+    // A fractional value never shows fewer than 3 significant figures, so small readings are not
+    // rounded away ("0 km" for a 40 m segment).
+    @Test
+    fun entriesRow_keepsSubKilometreDistance() {
+        assertEquals("0.04 km", entriesRow(distance(40.0)))
+        assertEquals("Distance: 0.04 km", recordDetailsText(distance(40.0)).lines().last())
+    }
+
+    @Test
+    fun entriesRow_keepsDistanceToTheMetre() {
+        assertEquals("1.234 km", entriesRow(distance(1_234.0)))
+    }
+
+    @Test
+    fun entriesRow_keepsThreeSignificantFiguresOfSmallMass() {
+        val boneMass = BoneMassRecord(
+            time = start,
+            zoneOffset = ZoneOffset.UTC,
+            mass = Mass.kilograms(2.85),
+            metadata = Metadata.manualEntry()
+        )
+        assertEquals("2.85 kg", entriesRow(boneMass))
+    }
+
+    @Test
+    fun entriesRow_keepsFractionOfAWholeNumberUnit() {
+        val elevation = ElevationGainedRecord(
+            startTime = start,
+            startZoneOffset = ZoneOffset.UTC,
+            endTime = end,
+            endZoneOffset = ZoneOffset.UTC,
+            elevation = Length.meters(0.5),
+            metadata = Metadata.manualEntry()
+        )
+        assertEquals("0.5 m", entriesRow(elevation))
+    }
+
+    @Test
+    fun entriesRow_keepsOneAndTwoDecimalReadings() {
+        val weight = WeightRecord(
+            weight = Mass.kilograms(72.4),
+            time = start,
+            zoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry()
+        )
+        assertEquals("72.4 kg", entriesRow(weight))
         // A glass of water keeps its 250 mL rather than rounding to 0.3 L.
         val hydration = HydrationRecord(
             startTime = start,
@@ -109,6 +169,24 @@ class RecordPresentationFormattingTest {
             metadata = Metadata.manualEntry()
         )
         assertEquals("0.25 L", entriesRow(hydration))
+    }
+
+    // A Health Connect read builds Energy in calories, whose toString() is "1.2345E7 calories";
+    // Entry Details showed that as "1.2 E7 calories". It now reads in kcal, like the list.
+    @Test
+    fun entryDetails_showsEnergyInKcalWithoutScientificNotation() {
+        val energy = TotalCaloriesBurnedRecord(
+            startTime = start,
+            startZoneOffset = ZoneOffset.UTC,
+            endTime = end,
+            endZoneOffset = ZoneOffset.UTC,
+            energy = Energy.calories(12_345_000.0),
+            metadata = Metadata.manualEntry()
+        )
+        assertEquals("12,345 kcal", recordPrimaryValueLabel(energy))
+        val details = recordDetailsText(energy)
+        assertTrue(details, details.lines().contains("Energy: 12,345 kcal"))
+        assertFalse(details, details.contains("E7"))
     }
 
     @Test
@@ -232,9 +310,12 @@ class RecordPresentationFormattingTest {
             assertEquals("52,340 ct", formatExactValueWithUnit(52_340.0, "count"))
             assertEquals("72.5 kg", formatExactValueWithUnit(72.46, "kilograms"))
             assertEquals("72 kg", formatExactValueWithUnit(72.0, "kg"))
-            assertEquals("4.3 km", formatExactValueWithUnit(4.25, "km"))
-            // Per-minute and counted units have no natural decimals, so a bucket average rounds.
-            assertEquals("72 bpm", formatExactValueWithUnit(72.4, "bpm"))
+            assertEquals("4.25 km", formatExactValueWithUnit(4.25, "km"))
+            // Counted units add no decimals of their own, but a fractional average keeps 3
+            // significant figures.
+            assertEquals("72 bpm", formatExactValueWithUnit(72.0, "bpm"))
+            assertEquals("72.4 bpm", formatExactValueWithUnit(72.4, "bpm"))
+            assertEquals("1,235 bpm", formatExactValueWithUnit(1_234.6, "bpm"))
             assertEquals("18.5%", formatExactValueWithUnit(18.46, "percent"))
             // The axis formatter is untouched: it still rounds to 3 significant figures.
             assertEquals("52300 ct", formatValueWithUnit(52_340.0, "count"))
