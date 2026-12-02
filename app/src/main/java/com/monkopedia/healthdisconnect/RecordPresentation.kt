@@ -73,17 +73,22 @@ fun formatValueWithUnit(value: Double, unit: String?): String {
 }
 
 /**
- * [value] with [unit] at full precision for reading off an exact number (the chart readout), unlike
- * [formatValueWithUnit]'s 3 significant figures for axis labels: locale digit grouping, whole
- * numbers without decimals (`52,340 ct`), and otherwise the unit's natural precision — none for
- * counted or per-minute units (`72 bpm`), one decimal for the rest (`72.5 kg`).
+ * [value] with [unit] at full precision for reading off an exact number (the chart readout, the
+ * entries list and Entry Details), unlike [formatValueWithUnit]'s 3 significant figures for axis
+ * labels: locale digit grouping, whole numbers without decimals (`52,340 ct`), and otherwise the
+ * unit's natural precision — none for counted or per-minute units (`72 bpm`), two for litres so a
+ * 250 mL glass survives (`0.25 L`), one for the rest (`72.5 kg`).
  */
 fun formatExactValueWithUnit(value: Double, unit: String?): String {
     val normalizedUnit = unit?.trim().takeUnless { it.isNullOrBlank() }
     if (normalizedUnit != null && isMinuteUnit(normalizedUnit)) return formatMinutesWithUnit(value)
     val abbreviatedUnit = normalizedUnit?.let(::abbreviateUnit)
     val format = java.text.NumberFormat.getNumberInstance().apply {
-        maximumFractionDigits = if (abbreviatedUnit in WHOLE_NUMBER_UNITS) 0 else 1
+        maximumFractionDigits = when (abbreviatedUnit) {
+            in WHOLE_NUMBER_UNITS -> 0
+            "L" -> 2
+            else -> 1
+        }
         roundingMode = java.math.RoundingMode.HALF_UP
     }
     val number = format.format(value)
@@ -162,47 +167,47 @@ private fun formatInstant(instant: Instant): String =
 
 fun recordPrimaryValueLabel(record: Record): String? {
     return when (record) {
-        is WeightRecord -> formatValueWithUnit(record.weight.inKilograms, "kg")
-        is StepsRecord -> "${record.count}"
-        is DistanceRecord -> formatValueWithUnit(record.distance.inKilometers, "km")
-        is BloodGlucoseRecord -> formatValueWithUnit(record.level.inMilligramsPerDeciliter, "mg/dL")
-        is BloodPressureRecord -> "${formatAxisValue(record.systolic.inMillimetersOfMercury)}/${formatAxisValue(record.diastolic.inMillimetersOfMercury)} mmHg"
-        is TotalCaloriesBurnedRecord -> formatValueWithUnit(record.energy.inKilocalories, "kcal")
-        is ActiveCaloriesBurnedRecord -> formatValueWithUnit(record.energy.inKilocalories, "kcal")
+        is WeightRecord -> formatExactValueWithUnit(record.weight.inKilograms, "kg")
+        is StepsRecord -> formatExactValueWithUnit(record.count.toDouble(), null)
+        is DistanceRecord -> formatExactValueWithUnit(record.distance.inKilometers, "km")
+        is BloodGlucoseRecord -> formatExactValueWithUnit(record.level.inMilligramsPerDeciliter, "mg/dL")
+        is BloodPressureRecord -> "${formatExactValueWithUnit(record.systolic.inMillimetersOfMercury, null)}/${formatExactValueWithUnit(record.diastolic.inMillimetersOfMercury, "mmHg")}"
+        is TotalCaloriesBurnedRecord -> formatExactValueWithUnit(record.energy.inKilocalories, "kcal")
+        is ActiveCaloriesBurnedRecord -> formatExactValueWithUnit(record.energy.inKilocalories, "kcal")
         is SleepSessionRecord -> {
             if (record.endTime.isBefore(record.startTime)) null
-            else formatValueWithUnit(ChronoUnit.SECONDS.between(record.startTime, record.endTime).toDouble() / 60.0, "minutes")
+            else formatExactValueWithUnit(ChronoUnit.SECONDS.between(record.startTime, record.endTime).toDouble() / 60.0, "minutes")
         }
-        is NutritionRecord -> record.energy?.let { formatValueWithUnit(it.inKilocalories, "kcal") }
-        is HeartRateRecord -> if (record.samples.isEmpty()) null else formatValueWithUnit(record.samples.map { it.beatsPerMinute.toDouble() }.average(), "bpm")
-        is BodyFatRecord -> formatValueWithUnit(record.percentage.value, "%")
-        is BodyTemperatureRecord -> formatValueWithUnit(record.temperature.inCelsius, "celsius")
-        is BasalBodyTemperatureRecord -> formatValueWithUnit(record.temperature.inCelsius, "celsius")
-        is BasalMetabolicRateRecord -> formatValueWithUnit(record.basalMetabolicRate.inWatts, "watts")
-        is HeightRecord -> formatValueWithUnit(record.height.inMeters * 100.0, "cm")
-        is OxygenSaturationRecord -> formatValueWithUnit(record.percentage.value, "%")
-        is RespiratoryRateRecord -> formatValueWithUnit(record.rate, "breaths/min")
+        is NutritionRecord -> record.energy?.let { formatExactValueWithUnit(it.inKilocalories, "kcal") }
+        is HeartRateRecord -> if (record.samples.isEmpty()) null else formatExactValueWithUnit(record.samples.map { it.beatsPerMinute.toDouble() }.average(), "bpm")
+        is BodyFatRecord -> formatExactValueWithUnit(record.percentage.value, "%")
+        is BodyTemperatureRecord -> formatExactValueWithUnit(record.temperature.inCelsius, "celsius")
+        is BasalBodyTemperatureRecord -> formatExactValueWithUnit(record.temperature.inCelsius, "celsius")
+        is BasalMetabolicRateRecord -> formatExactValueWithUnit(record.basalMetabolicRate.inWatts, "watts")
+        is HeightRecord -> formatExactValueWithUnit(record.height.inMeters * 100.0, "cm")
+        is OxygenSaturationRecord -> formatExactValueWithUnit(record.percentage.value, "%")
+        is RespiratoryRateRecord -> formatExactValueWithUnit(record.rate, "breaths/min")
         is RestingHeartRateRecord -> "${record.beatsPerMinute} bpm"
-        is Vo2MaxRecord -> formatValueWithUnit(record.vo2MillilitersPerMinuteKilogram, "mL/min/kg")
-        is HeartRateVariabilityRmssdRecord -> formatValueWithUnit(record.heartRateVariabilityMillis, "ms")
-        is FloorsClimbedRecord -> formatValueWithUnit(record.floors, "floors")
-        is HydrationRecord -> formatValueWithUnit(record.volume.inLiters, "liters")
-        is BodyWaterMassRecord -> formatValueWithUnit(record.mass.inKilograms, "kg")
-        is BoneMassRecord -> formatValueWithUnit(record.mass.inKilograms, "kg")
-        is LeanBodyMassRecord -> formatValueWithUnit(record.mass.inKilograms, "kg")
-        is ElevationGainedRecord -> formatValueWithUnit(record.elevation.inMeters, "meters")
-        is WheelchairPushesRecord -> "${record.count}"
-        is SpeedRecord -> if (record.samples.isEmpty()) null else formatValueWithUnit(record.samples.map { it.speed.inKilometersPerHour }.average(), "km/h")
-        is PowerRecord -> if (record.samples.isEmpty()) null else formatValueWithUnit(record.samples.map { it.power.inWatts }.average(), "watts")
-        is StepsCadenceRecord -> if (record.samples.isEmpty()) null else formatValueWithUnit(record.samples.map { it.rate }.average(), "steps/min")
-        is CyclingPedalingCadenceRecord -> if (record.samples.isEmpty()) null else formatValueWithUnit(record.samples.map { it.revolutionsPerMinute }.average(), "rpm")
+        is Vo2MaxRecord -> formatExactValueWithUnit(record.vo2MillilitersPerMinuteKilogram, "mL/min/kg")
+        is HeartRateVariabilityRmssdRecord -> formatExactValueWithUnit(record.heartRateVariabilityMillis, "ms")
+        is FloorsClimbedRecord -> formatExactValueWithUnit(record.floors, "floors")
+        is HydrationRecord -> formatExactValueWithUnit(record.volume.inLiters, "liters")
+        is BodyWaterMassRecord -> formatExactValueWithUnit(record.mass.inKilograms, "kg")
+        is BoneMassRecord -> formatExactValueWithUnit(record.mass.inKilograms, "kg")
+        is LeanBodyMassRecord -> formatExactValueWithUnit(record.mass.inKilograms, "kg")
+        is ElevationGainedRecord -> formatExactValueWithUnit(record.elevation.inMeters, "meters")
+        is WheelchairPushesRecord -> formatExactValueWithUnit(record.count.toDouble(), null)
+        is SpeedRecord -> if (record.samples.isEmpty()) null else formatExactValueWithUnit(record.samples.map { it.speed.inKilometersPerHour }.average(), "km/h")
+        is PowerRecord -> if (record.samples.isEmpty()) null else formatExactValueWithUnit(record.samples.map { it.power.inWatts }.average(), "watts")
+        is StepsCadenceRecord -> if (record.samples.isEmpty()) null else formatExactValueWithUnit(record.samples.map { it.rate }.average(), "steps/min")
+        is CyclingPedalingCadenceRecord -> if (record.samples.isEmpty()) null else formatExactValueWithUnit(record.samples.map { it.revolutionsPerMinute }.average(), "rpm")
         is ExerciseSessionRecord -> {
             if (record.endTime.isBefore(record.startTime)) null
-            else formatValueWithUnit(ChronoUnit.SECONDS.between(record.startTime, record.endTime).toDouble() / 60.0, "minutes")
+            else formatExactValueWithUnit(ChronoUnit.SECONDS.between(record.startTime, record.endTime).toDouble() / 60.0, "minutes")
         }
         is MenstruationPeriodRecord -> {
             if (record.endTime.isBefore(record.startTime)) null
-            else formatValueWithUnit(ChronoUnit.SECONDS.between(record.startTime, record.endTime).toDouble() / 60.0, "minutes")
+            else formatExactValueWithUnit(ChronoUnit.SECONDS.between(record.startTime, record.endTime).toDouble() / 60.0, "minutes")
         }
         else -> null
     }
@@ -225,7 +230,7 @@ private fun recordDetailFields(record: Record): List<Pair<String, Any>> {
             record.energyFromFat?.let { add("EnergyFromFat" to it) }
             NUTRITION_NUTRIENTS.forEach { nutrient ->
                 nutrient.select(record)?.let { mass ->
-                    add(nutrient.sourceField to formatValueWithUnit(nutrient.unit.valueOf(mass), nutrient.unit.label))
+                    add(nutrient.sourceField to formatExactValueWithUnit(nutrient.unit.valueOf(mass), nutrient.unit.label))
                 }
             }
             record.name?.let { add("Name" to it) }
@@ -274,21 +279,15 @@ fun parseMeasurementFromText(text: String): ParsedMeasurementText? {
 
 private fun formatDetailValue(value: Any): String {
     return when (value) {
-        is Number -> formatAxisValue(value.toDouble())
+        is Number -> formatExactValueWithUnit(value.toDouble(), null)
         // Before the measurement parser: it reads "2026-02-23T10:15:00Z" as 2026 and rounds it to 2030.
         is Instant -> formatInstant(value)
+        // Already display text (a formatted nutrient, "3 samples", a food name): re-parsing would
+        // read the grouped "1,500 mg" as 1.
+        is String -> value
         else -> {
             val text = value.toString()
-            val parsed = parseMeasurementFromText(text)
-            if (parsed != null) {
-                if (parsed.unit.isNullOrBlank()) {
-                    formatAxisValue(parsed.value)
-                } else {
-                    formatValueWithUnit(parsed.value, parsed.unit)
-                }
-            } else {
-                text
-            }
+            parseMeasurementFromText(text)?.let { formatExactValueWithUnit(it.value, it.unit) } ?: text
         }
     }
 }

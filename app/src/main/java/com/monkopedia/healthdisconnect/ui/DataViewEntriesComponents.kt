@@ -65,7 +65,7 @@ import com.monkopedia.healthdisconnect.PermissionsViewModel
 import com.monkopedia.healthdisconnect.R
 import com.monkopedia.healthdisconnect.buildAggregatedEntriesCsv
 import com.monkopedia.healthdisconnect.buildRawEntriesCsv
-import com.monkopedia.healthdisconnect.formatValueWithUnit
+import com.monkopedia.healthdisconnect.formatExactValueWithUnit
 import com.monkopedia.healthdisconnect.recordDetailsText
 import com.monkopedia.healthdisconnect.recordPrimaryValueLabel
 import com.monkopedia.healthdisconnect.recordTimestampLabel
@@ -517,7 +517,7 @@ private fun ExportModeDialog(
     )
 }
 
-private fun formatRecordValuePreview(
+internal fun formatRecordValuePreview(
     view: DataView,
     record: Record,
     measurementExtractor: HealthRecordMeasurementExtractor
@@ -526,7 +526,7 @@ private fun formatRecordValuePreview(
     val unitPreference = selection?.metricSettings?.unitPreference ?: view.chartSettings.unitPreference
     val measurement = measurementExtractor.extractMeasurement(record, unitPreference, selection?.metricKey)
     return if (measurement != null) {
-        formatValueWithUnit(measurement.value, measurement.unitLabel)
+        formatExactValueWithUnit(measurement.value, measurement.unitLabel)
     } else {
         recordPrimaryValueLabel(record)
     }
