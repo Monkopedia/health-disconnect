@@ -145,6 +145,7 @@
     <string name="data_view_export_mode_message">Choose what to export as CSV.</string>
     <string name="data_view_export_aggregated">Aggregated values</string>
     <string name="data_view_export_raw">All raw entries in time window</string>
+    <string name="data_view_export_include_samples">Include every sample in raw entries (large; may not open in spreadsheet apps)</string>
     <string name="data_view_export_warning_title">Before You Share</string>
     <string name="data_view_export_warning_message">Health Disconnect does not use the internet. Once this export leaves the app, you are responsible for keeping it safe.</string>
     <string name="data_view_export_continue">Continue</string>

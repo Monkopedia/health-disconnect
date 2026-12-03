@@ -146,9 +146,13 @@ fun buildAggregatedEntriesCsv(
     return rows.toCsvText()
 }
 
-fun buildRawEntriesCsv(records: List<Record>): String {
+/**
+ * [includeSamples] adds the `Samples` column (every sample of a speed, power or cadence record).
+ * It is opt-in because a long workout's cell overflows common spreadsheet apps' cell limits.
+ */
+fun buildRawEntriesCsv(records: List<Record>, includeSamples: Boolean = false): String {
     val rowMaps = records.map { record ->
-        val values = exportGetterValues(record)
+        val values = exportGetterValues(record, includeSamples)
         ExportRow(
             record = record,
             timestamp = recordTimestampIso(record),
@@ -255,7 +259,7 @@ private fun metricSettingsForExport(
     )
 }
 
-private fun exportGetterValues(record: Record): Map<String, String> {
+private fun exportGetterValues(record: Record, includeSamples: Boolean): Map<String, String> {
     return when (record) {
         is WeightRecord -> mapOf("Weight" to record.weight.toString())
         is StepsRecord -> mapOf("Count" to record.count.toString())
@@ -292,37 +296,46 @@ private fun exportGetterValues(record: Record): Map<String, String> {
         is ElevationGainedRecord -> mapOf("Elevation" to record.elevation.toString())
         is ExerciseSessionRecord -> mapOf("ExerciseType" to record.exerciseType.toString())
         is WheelchairPushesRecord -> mapOf("Count" to record.count.toString())
-        is SpeedRecord -> sampleSeriesValues(record.samples.map { it.time to it.speed }, "AvgSpeed") {
-            Velocity.metersPerSecond(record.samples.map { it.speed.inMetersPerSecond }.average())
-        }
-        is PowerRecord -> sampleSeriesValues(record.samples.map { it.time to it.power }, "AvgPower") {
-            Power.watts(record.samples.map { it.power.inWatts }.average())
-        }
-        is StepsCadenceRecord -> sampleSeriesValues(record.samples.map { it.time to it.rate }, "AvgRate") {
-            record.samples.map { it.rate }.average()
-        }
+        is SpeedRecord -> sampleSeriesValues(
+            record.samples.map { it.time to it.speed.inMetersPerSecond },
+            "AvgSpeed",
+            includeSamples
+        ) { Velocity.metersPerSecond(it) }
+        is PowerRecord -> sampleSeriesValues(
+            record.samples.map { it.time to it.power.inWatts },
+            "AvgPower",
+            includeSamples
+        ) { Power.watts(it) }
+        is StepsCadenceRecord ->
+            sampleSeriesValues(record.samples.map { it.time to it.rate }, "AvgRate", includeSamples)
         is CyclingPedalingCadenceRecord -> sampleSeriesValues(
             record.samples.map { it.time to it.revolutionsPerMinute },
-            "AvgRevolutionsPerMinute"
-        ) { record.samples.map { it.revolutionsPerMinute }.average() }
+            "AvgRevolutionsPerMinute",
+            includeSamples
+        )
         is MenstruationPeriodRecord -> mapOf("StartTime" to record.startTime.toString(), "EndTime" to record.endTime.toString())
         else -> emptyMap()
     }
 }
 
 /**
- * Columns for a sample-series record: the sample count, the average the chart plots, and every
- * sample as `time=value`, `;`-separated, in record order.
+ * Columns for a sample-series record: the sample count, the average the chart plots and, when
+ * [includeSamples], every sample as `time=value`, `;`-separated, in record order. [samples] are
+ * already in one unit and [format] renders the average and every sample in it, so a record whose
+ * samples were written in mixed units still exports one unit throughout.
  */
 private fun sampleSeriesValues(
-    samples: List<Pair<java.time.Instant, Any>>,
+    samples: List<Pair<java.time.Instant, Double>>,
     averageColumn: String,
-    average: () -> Any
-): Map<String, String> = mapOf(
-    "SamplesCount" to samples.size.toString(),
-    averageColumn to if (samples.isEmpty()) "" else average().toString(),
-    "Samples" to samples.joinToString(";") { (time, value) -> "$time=$value" }
-)
+    includeSamples: Boolean,
+    format: (Double) -> Any = { it }
+): Map<String, String> = buildMap {
+    put("SamplesCount", samples.size.toString())
+    put(averageColumn, if (samples.isEmpty()) "" else format(samples.map { it.second }.average()).toString())
+    if (includeSamples) {
+        put("Samples", samples.joinToString(";") { (time, value) -> "$time=${format(value)}" })
+    }
+}
 
 private fun recordTimestampIso(record: Record): String? {
     return recordTimestamp(record)?.toString()

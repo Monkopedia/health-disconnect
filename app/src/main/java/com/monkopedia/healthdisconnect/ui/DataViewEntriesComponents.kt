@@ -65,6 +65,7 @@ import com.monkopedia.healthdisconnect.PermissionsViewModel
 import com.monkopedia.healthdisconnect.R
 import com.monkopedia.healthdisconnect.buildAggregatedEntriesCsv
 import com.monkopedia.healthdisconnect.buildRawEntriesCsv
+import com.monkopedia.healthdisconnect.includeRawSamplesFlow
 import com.monkopedia.healthdisconnect.formatExactValueWithUnit
 import com.monkopedia.healthdisconnect.recordDetailsText
 import com.monkopedia.healthdisconnect.recordPrimaryValueLabel
@@ -79,6 +80,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -243,7 +245,8 @@ fun EntriesRouteScreen(
     }
 
     if (showExportModeDialog) {
-        ExportModeDialog(
+        EntriesExportModeDialog(
+            testTagPrefix = "entries_export",
             onDismiss = { showExportModeDialog = false },
             onExportModeSelected = { mode ->
                 showExportModeDialog = false
@@ -274,7 +277,7 @@ fun EntriesRouteScreen(
 
                             EntriesExportMode.RAW -> {
                                 val records = healthDataModel.loadRawDataForExport(currentView)
-                                buildRawEntriesCsv(records)
+                                buildRawEntriesCsv(records, context.includeRawSamplesFlow().first())
                             }
                         }
                         val file = withContext(Dispatchers.IO) {
@@ -487,46 +490,6 @@ private fun EntriesScreen(
             }
         }
     }
-}
-
-@Composable
-private fun ExportModeDialog(
-    onDismiss: () -> Unit,
-    onExportModeSelected: (EntriesExportMode) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.data_view_export_title)) },
-        text = {
-            Column {
-                Text(stringResource(R.string.data_view_export_mode_message))
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = { onExportModeSelected(EntriesExportMode.AGGREGATED) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("entries_export_aggregated")
-                ) {
-                    Text(stringResource(R.string.data_view_export_aggregated))
-                }
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { onExportModeSelected(EntriesExportMode.RAW) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("entries_export_raw")
-                ) {
-                    Text(stringResource(R.string.data_view_export_raw))
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.data_view_cancel))
-            }
-        }
-    )
 }
 
 internal fun formatRecordValuePreview(

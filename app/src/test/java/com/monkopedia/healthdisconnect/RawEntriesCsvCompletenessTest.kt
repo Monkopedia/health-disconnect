@@ -15,6 +15,7 @@ import com.monkopedia.healthdisconnect.model.UnitPreference
 import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +27,7 @@ class RawEntriesCsvCompletenessTest {
 
     private val start = Instant.parse("2026-02-23T10:00:00Z")
     private val end = start.plusSeconds(60)
+    private val t1 = start.plusSeconds(10)
 
     @Test
     fun caffeineOnlyNutritionExportsItsValue() {
@@ -61,49 +63,72 @@ class RawEntriesCsvCompletenessTest {
     }
 
     @Test
-    fun sampleSeriesRecordsExportEverySampleAndTheirAverage() {
-        val t1 = start.plusSeconds(10)
-        val speed = SpeedRecord(
-            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
-            metadata = Metadata.manualEntry(),
-            samples = listOf(
-                SpeedRecord.Sample(start, Velocity.metersPerSecond(3.0)),
-                SpeedRecord.Sample(t1, Velocity.metersPerSecond(5.0))
-            )
-        )
-        val power = PowerRecord(
-            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
-            metadata = Metadata.manualEntry(),
-            samples = listOf(PowerRecord.Sample(start, Power.watts(200.0)), PowerRecord.Sample(t1, Power.watts(250.0)))
-        )
-        val steps = StepsCadenceRecord(
-            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
-            metadata = Metadata.manualEntry(),
-            samples = listOf(StepsCadenceRecord.Sample(start, 160.0), StepsCadenceRecord.Sample(t1, 170.0))
-        )
-        val pedaling = CyclingPedalingCadenceRecord(
-            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
-            metadata = Metadata.manualEntry(),
-            samples = listOf(
-                CyclingPedalingCadenceRecord.Sample(start, 80.0),
-                CyclingPedalingCadenceRecord.Sample(t1, 90.0)
-            )
-        )
+    fun defaultExportHasAveragesButNoSamplesColumn() {
+        val csv = buildRawEntriesCsv(sampleSeriesRecords())
+        val rows = parse(csv)
 
-        val rows = parse(buildRawEntriesCsv(listOf<Record>(speed, power, steps, pedaling)))
-
+        assertFalse(csv.lines().first().split(",").contains("Samples"))
         assertEquals(Velocity.metersPerSecond(4.0).toString(), rows[0]["AvgSpeed"])
+        assertEquals(Power.watts(225.0).toString(), rows[1]["AvgPower"])
+        assertEquals("165.0", rows[2]["AvgRate"])
+        assertEquals("85.0", rows[3]["AvgRevolutionsPerMinute"])
+        rows.forEach { assertEquals("2", it["SamplesCount"]) }
+    }
+
+    @Test
+    fun includeSamplesAddsEverySample() {
+        val rows = parse(buildRawEntriesCsv(sampleSeriesRecords(), includeSamples = true))
+
         assertEquals(
             "$start=${Velocity.metersPerSecond(3.0)};$t1=${Velocity.metersPerSecond(5.0)}",
             rows[0]["Samples"]
         )
-        assertEquals(Power.watts(225.0).toString(), rows[1]["AvgPower"])
         assertEquals("$start=${Power.watts(200.0)};$t1=${Power.watts(250.0)}", rows[1]["Samples"])
-        assertEquals("165.0", rows[2]["AvgRate"])
         assertEquals("$start=160.0;$t1=170.0", rows[2]["Samples"])
-        assertEquals("85.0", rows[3]["AvgRevolutionsPerMinute"])
         assertEquals("$start=80.0;$t1=90.0", rows[3]["Samples"])
-        rows.forEach { assertEquals("2", it["SamplesCount"]) }
+    }
+
+    @Test
+    fun samplesInMixedUnitsExportInTheAverageColumnsUnit() {
+        val kmh = Velocity.kilometersPerHour(36.0)
+        val kcalPerDay = Power.kilocaloriesPerDay(4000.0)
+        val speed = SpeedRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            samples = listOf(SpeedRecord.Sample(start, kmh), SpeedRecord.Sample(t1, Velocity.metersPerSecond(4.0)))
+        )
+        val power = PowerRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            samples = listOf(PowerRecord.Sample(start, kcalPerDay), PowerRecord.Sample(t1, Power.watts(200.0)))
+        )
+
+        val rows = parse(buildRawEntriesCsv(listOf<Record>(speed, power), includeSamples = true))
+
+        assertEquals(
+            "$start=${Velocity.metersPerSecond(kmh.inMetersPerSecond)};$t1=${Velocity.metersPerSecond(4.0)}",
+            rows[0]["Samples"]
+        )
+        assertEquals("$start=${Power.watts(kcalPerDay.inWatts)};$t1=${Power.watts(200.0)}", rows[1]["Samples"])
+    }
+
+    @Test
+    fun cellsWithCommasAndQuotesStayInTheirColumn() {
+        val meal = NutritionRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            name = "Eggs, \"scrambled\"",
+            caffeine = Mass.milligrams(5.0)
+        )
+        val records = listOf(meal) + sampleSeriesRecords()
+
+        listOf(false, true).forEach { includeSamples ->
+            val csv = buildRawEntriesCsv(records, includeSamples)
+            val rows = parse(csv)
+            assertEquals("Eggs, \"scrambled\"", rows[0]["Name"])
+            assertEquals(Mass.milligrams(5.0).toString(), rows[0]["Caffeine"])
+            assertEquals("85.0", rows[4]["AvgRevolutionsPerMinute"])
+        }
     }
 
     @Test
@@ -117,11 +142,60 @@ class RawEntriesCsvCompletenessTest {
         assertTrue(header.substringAfter(pre129).split(",").let { it == it.sorted() })
     }
 
+    private fun sampleSeriesRecords(): List<Record> = listOf<Record>(
+        SpeedRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            samples = listOf(
+                SpeedRecord.Sample(start, Velocity.metersPerSecond(3.0)),
+                SpeedRecord.Sample(t1, Velocity.metersPerSecond(5.0))
+            )
+        ),
+        PowerRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            samples = listOf(PowerRecord.Sample(start, Power.watts(200.0)), PowerRecord.Sample(t1, Power.watts(250.0)))
+        ),
+        StepsCadenceRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            samples = listOf(StepsCadenceRecord.Sample(start, 160.0), StepsCadenceRecord.Sample(t1, 170.0))
+        ),
+        CyclingPedalingCadenceRecord(
+            startTime = start, startZoneOffset = ZoneOffset.UTC, endTime = end, endZoneOffset = ZoneOffset.UTC,
+            metadata = Metadata.manualEntry(),
+            samples = listOf(
+                CyclingPedalingCadenceRecord.Sample(start, 80.0),
+                CyclingPedalingCadenceRecord.Sample(t1, 90.0)
+            )
+        )
+    )
+
+    /** RFC 4180 parse: quoted cells may hold commas, doubled quotes and newlines. */
     private fun parse(csv: String): List<Map<String, String>> {
-        val lines = csv.lines()
-        val header = lines.first().split(",")
-        // Test values contain no commas or quotes, so a plain split is exact here.
-        return lines.drop(1).map { header.zip(it.split(",")).toMap() }
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        val cell = StringBuilder()
+        var quoted = false
+        var i = 0
+        while (i < csv.length) {
+            val c = csv[i]
+            when {
+                quoted && c == '"' && csv.getOrNull(i + 1) == '"' -> { cell.append('"'); i++ }
+                c == '"' -> quoted = !quoted
+                !quoted && c == ',' -> { row.add(cell.toString()); cell.clear() }
+                !quoted && c == '\n' -> { row.add(cell.toString()); cell.clear(); rows.add(row); row = mutableListOf() }
+                else -> cell.append(c)
+            }
+            i++
+        }
+        row.add(cell.toString())
+        rows.add(row)
+        val header = rows.first()
+        return rows.drop(1).map { cells ->
+            assertEquals("row width", header.size, cells.size)
+            header.zip(cells).toMap()
+        }
     }
 
     private fun fullyPopulatedNutrition() = NutritionRecord(

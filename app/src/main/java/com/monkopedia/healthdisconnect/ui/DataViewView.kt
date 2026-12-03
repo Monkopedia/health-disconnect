@@ -59,6 +59,7 @@ import com.monkopedia.healthdisconnect.R
 import com.monkopedia.healthdisconnect.WidgetPinSuccessReceiver
 import com.monkopedia.healthdisconnect.buildAggregatedEntriesCsv
 import com.monkopedia.healthdisconnect.buildRawEntriesCsv
+import com.monkopedia.healthdisconnect.includeRawSamplesFlow
 import com.monkopedia.healthdisconnect.chartSeriesColors
 import com.monkopedia.healthdisconnect.graphShareDataStore
 import com.monkopedia.healthdisconnect.incrementGraphShareDialogCount
@@ -89,6 +90,7 @@ import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -347,7 +349,7 @@ fun DataViewView(
 
                     EntriesExportMode.RAW -> {
                         val records = healthDataModel.loadRawDataForExport(currentView)
-                        buildRawEntriesCsv(records)
+                        buildRawEntriesCsv(records, context.includeRawSamplesFlow().first())
                     }
                 }
                 val file = withContext(Dispatchers.IO) {
@@ -850,7 +852,8 @@ fun DataViewView(
     }
 
     if (showEntriesExportModeDialog) {
-        GraphEntriesExportModeDialog(
+        EntriesExportModeDialog(
+            testTagPrefix = "graph_entries_export",
             onDismiss = { showEntriesExportModeDialog = false },
             onExportModeSelected = { mode ->
                 showEntriesExportModeDialog = false
