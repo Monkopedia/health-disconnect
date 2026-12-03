@@ -1,10 +1,23 @@
 package com.monkopedia.healthdisconnect.screenshot
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.HealthConnectClient
@@ -13,6 +26,8 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import com.monkopedia.healthdisconnect.DataViewAdapterViewModel
 import com.monkopedia.healthdisconnect.AppThemeMode
 import com.monkopedia.healthdisconnect.AppThemeViewModel
+import com.monkopedia.healthdisconnect.DefaultHealthDataAggregationEngine
+import com.monkopedia.healthdisconnect.DefaultHealthRecordMeasurementExtractor
 import com.monkopedia.healthdisconnect.HealthDataModel
 import com.monkopedia.healthdisconnect.LazyNavigation
 import com.monkopedia.healthdisconnect.LazyNavigationModel
@@ -24,6 +39,7 @@ import com.monkopedia.healthdisconnect.UpdateRequired
 import com.monkopedia.healthdisconnect.model.AggregationMode
 import com.monkopedia.healthdisconnect.model.BucketSize
 import com.monkopedia.healthdisconnect.model.ChartBackgroundStyle
+import com.monkopedia.healthdisconnect.model.ChartRange
 import com.monkopedia.healthdisconnect.model.ChartSettings
 import com.monkopedia.healthdisconnect.model.ChartType
 import com.monkopedia.healthdisconnect.model.MetricChartSettings
@@ -37,11 +53,18 @@ import com.monkopedia.healthdisconnect.model.TimeWindow
 import com.monkopedia.healthdisconnect.model.UnitPreference
 import com.monkopedia.healthdisconnect.model.ViewType
 import com.monkopedia.healthdisconnect.model.YAxisMode
+import com.monkopedia.healthdisconnect.ui.ChartRangeScreen
 import com.monkopedia.healthdisconnect.ui.CreateViewView
 import com.monkopedia.healthdisconnect.ui.DataViewView
 import com.monkopedia.healthdisconnect.ui.EntriesRouteScreen
+import com.monkopedia.healthdisconnect.ui.EntriesExportModeDialog
+import com.monkopedia.healthdisconnect.entriesExportDataStore
+import androidx.datastore.preferences.core.edit
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import com.monkopedia.healthdisconnect.ui.HealthDisconnectIntro
 import com.monkopedia.healthdisconnect.ui.LoadingScreen
+import com.monkopedia.healthdisconnect.ui.MetricOverTimeChart
 import com.monkopedia.healthdisconnect.ui.LocalClock
 import com.monkopedia.healthdisconnect.ui.LocalPagerCameraDistance
 import com.monkopedia.healthdisconnect.ui.SettingsScreen
@@ -427,6 +450,30 @@ abstract class BaseScreenRoborazziTest {
     }
 
     @Test
+    fun createViewProbeFailedScreen() {
+        val viewModel = mockk<DataViewAdapterViewModel>()
+        val healthDataModel = mockHealthDataModel()
+        every { healthDataModel.collectMetricsWithData(any()) } returns flowOf(emptyList())
+        every { healthDataModel.collectMetricProbeFailures() } returns flowOf(
+            listOf(
+                HealthDataModel.MetricProbeFailure(
+                    StepsRecord::class,
+                    HealthDataModel.ReadFailure.OTHER,
+                    "IllegalArgumentException"
+                ),
+                HealthDataModel.MetricProbeFailure(
+                    HeartRateRecord::class,
+                    HealthDataModel.ReadFailure.RATE_LIMITED,
+                    "IllegalStateException"
+                )
+            )
+        )
+        captureScreen("create_view_probe_failed") {
+            CreateViewView(viewModel = viewModel, healthDataModel = healthDataModel)
+        }
+    }
+
+    @Test
     fun entriesRouteLoadingScreen() {
         val dataView = DataView(
             id = 1,
@@ -450,11 +497,12 @@ abstract class BaseScreenRoborazziTest {
     }
 
     @Test
+    @OptIn(ExperimentalTestApi::class)
     fun entriesRoutePopulatedScreen() {
         val dataView = DataView(
             id = 1,
             type = ViewType.CHART,
-            records = listOf(RecordSelection(PermissionsViewModel.CLASSES.first())),
+            records = listOf(RecordSelection(WeightRecord::class.qualifiedName!!)),
         )
         val viewModel = mockDataViewAdapterViewModel(
             info = DataViewInfo(id = 1, name = "Weight"),
@@ -466,12 +514,34 @@ abstract class BaseScreenRoborazziTest {
             fakeWeightRecord(71.8, "2026-02-04T08:30:00Z")
         )
         every { healthDataModel.collectData(any(), any()) } returns flowOf(records)
-        captureScreen("entries_route_populated") {
+        val screen: @Composable () -> Unit = {
             EntriesRouteScreen(
                 viewId = 1,
                 onBack = {},
                 viewModel = viewModel,
                 healthDataModel = healthDataModel
+            )
+        }
+        // Issue #143: the list drops records that are not of the view's own metric, so a fixture of
+        // the wrong type recorded an empty list as "populated" and still passed. Fail before
+        // capturing unless every fixture record is drawn as a row.
+        runComposeUiTest {
+            setContent { ScreenFrame(content = screen) }
+            onNodeWithTag("entries_item_row_${records.lastIndex}").assertIsDisplayed()
+        }
+        captureScreen("entries_route_populated", content = screen)
+    }
+
+    /** The entries export dialog: the raw export's include-samples checkbox (#129), off by default. */
+    @Test
+    fun entriesExportDialogScreen() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        runBlocking { app.entriesExportDataStore.edit { it.clear() } }
+        captureScreen("entries_export_dialog") {
+            EntriesExportModeDialog(
+                testTagPrefix = "entries_export",
+                onDismiss = {},
+                onExportModeSelected = {}
             )
         }
     }
@@ -481,7 +551,7 @@ abstract class BaseScreenRoborazziTest {
         val dataView = DataView(
             id = 1,
             type = ViewType.CHART,
-            records = listOf(RecordSelection(PermissionsViewModel.CLASSES.first())),
+            records = listOf(RecordSelection(WeightRecord::class.qualifiedName!!)),
         )
         val viewModel = mockDataViewAdapterViewModel(
             info = DataViewInfo(id = 1, name = "Weight"),
@@ -499,6 +569,108 @@ abstract class BaseScreenRoborazziTest {
                 initialSelectedEntry = selectedRecord
             )
         }
+    }
+
+    /** A selected week's entries (issue #139): the range in the header, cut short by the cap. */
+    @Test
+    fun entriesRouteScopedScreen() {
+        val dataView = DataView(
+            id = 1,
+            type = ViewType.CHART,
+            // Weight, so the list keeps these weight records: CLASSES.first() is not WeightRecord.
+            records = listOf(RecordSelection(WeightRecord::class.qualifiedName!!)),
+        )
+        val viewModel = mockDataViewAdapterViewModel(
+            info = DataViewInfo(id = 1, name = "Weight"),
+            view = dataView
+        )
+        val healthDataModel = mockHealthDataModel()
+        val records = listOf(
+            fakeWeightRecord(72.4, "2026-01-29T08:30:00Z"),
+            fakeWeightRecord(72.1, "2026-01-28T08:30:00Z"),
+            fakeWeightRecord(71.8, "2026-01-27T08:30:00Z")
+        )
+        val week = ChartRange(
+            java.time.Instant.parse("2026-01-26T00:00:00Z"),
+            java.time.Instant.parse("2026-02-02T00:00:00Z"),
+            BucketSize.WEEK
+        )
+        every { healthDataModel.collectEntriesInRange(any(), any()) } returns flowOf(
+            HealthDataModel.LoadedEntries(
+                records,
+                HealthDataModel.ChartLoadIssues(truncatedSince = java.time.Instant.parse("2026-01-27T08:30:00Z"))
+            )
+        )
+        captureScreen("entries_route_scoped") {
+            EntriesRouteScreen(
+                viewId = 1,
+                onBack = {},
+                viewModel = viewModel,
+                healthDataModel = healthDataModel,
+                range = week
+            )
+        }
+    }
+
+    /** Issue #128: rows show exact values - a grouped large count and a sub-km distance. */
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun entriesRouteExactValuesScreen() {
+        val dataView = DataView(
+            id = 1,
+            type = ViewType.CHART,
+            records = listOf(
+                RecordSelection(StepsRecord::class.qualifiedName!!),
+                RecordSelection(DistanceRecord::class.qualifiedName!!)
+            ),
+        )
+        val viewModel = mockDataViewAdapterViewModel(
+            info = DataViewInfo(id = 1, name = "Walking"),
+            view = dataView
+        )
+        val healthDataModel = mockHealthDataModel()
+        val start = Instant.parse("2026-02-05T08:00:00Z")
+        val end = Instant.parse("2026-02-05T09:00:00Z")
+        val records = listOf<Record>(
+            StepsRecord(
+                startTime = start,
+                startZoneOffset = java.time.ZoneOffset.UTC,
+                endTime = end,
+                endZoneOffset = java.time.ZoneOffset.UTC,
+                count = 12_345,
+                metadata = Metadata.manualEntry()
+            ),
+            DistanceRecord(
+                startTime = start,
+                startZoneOffset = java.time.ZoneOffset.UTC,
+                endTime = end,
+                endZoneOffset = java.time.ZoneOffset.UTC,
+                distance = Length.meters(40.0),
+                metadata = Metadata.manualEntry()
+            ),
+            DistanceRecord(
+                startTime = start.minusSeconds(86_400),
+                startZoneOffset = java.time.ZoneOffset.UTC,
+                endTime = end.minusSeconds(86_400),
+                endZoneOffset = java.time.ZoneOffset.UTC,
+                distance = Length.meters(1_234.0),
+                metadata = Metadata.manualEntry()
+            )
+        )
+        every { healthDataModel.collectData(any(), any()) } returns flowOf(records)
+        val screen: @Composable () -> Unit = {
+            EntriesRouteScreen(
+                viewId = 1,
+                onBack = {},
+                viewModel = viewModel,
+                healthDataModel = healthDataModel
+            )
+        }
+        runComposeUiTest {
+            setContent { ScreenFrame(content = screen) }
+            onNodeWithTag("entries_item_row_${records.lastIndex}").assertIsDisplayed()
+        }
+        captureScreen("entries_route_exact_values", content = screen)
     }
 
     @Test
@@ -577,7 +749,7 @@ abstract class BaseScreenRoborazziTest {
         val healthDataModel = mockHealthDataModel()
         every { healthDataModel.collectData(any(), any()) } returns flowOf(emptyList<Record>())
         every { healthDataModel.collectAggregatedSeries(dataView) } returns flowOf(emptyList())
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(0)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(0))
         every { healthDataModel.collectMetricsWithData(any()) } returns
             flowOf(PermissionsViewModel.CLASSES.take(4))
         captureScreen("data_view_config_range_display") {
@@ -619,7 +791,7 @@ abstract class BaseScreenRoborazziTest {
                 )
             )
         )
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(4)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(4))
         every { healthDataModel.aggregateMetricSeries(dataView, records) } returns
             HealthDataModel.MetricSeries(
                 label = "Steps",
@@ -721,7 +893,7 @@ abstract class BaseScreenRoborazziTest {
         val series = HealthDataModel.MetricSeries(label = title, unit = unit, points = points)
         every { healthDataModel.collectData(any(), any()) } returns flowOf(records)
         every { healthDataModel.collectAggregatedSeries(dataView) } returns flowOf(listOf(series))
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(points.size)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(points.size))
         every { healthDataModel.aggregateMetricSeries(dataView, records) } returns series
         every { healthDataModel.collectMetricsWithData(any()) } returns
             flowOf(PermissionsViewModel.CLASSES.take(4))
@@ -782,7 +954,7 @@ abstract class BaseScreenRoborazziTest {
         )
         every { healthDataModel.collectData(any(), any()) } returns flowOf(records)
         every { healthDataModel.collectAggregatedSeries(dataView) } returns flowOf(listOf(bandSeries))
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(dates.size)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(dates.size))
         every { healthDataModel.aggregateMetricSeries(dataView, records) } returns bandSeries
         every { healthDataModel.collectMetricsWithData(any()) } returns flowOf(PermissionsViewModel.CLASSES.take(4))
         captureScreen(name) {
@@ -832,7 +1004,7 @@ abstract class BaseScreenRoborazziTest {
                 )
             )
         )
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(4)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(4))
         every { healthDataModel.aggregateMetricSeries(dataView, records) } returns
             HealthDataModel.MetricSeries(
                 label = "Distance",
@@ -886,7 +1058,7 @@ abstract class BaseScreenRoborazziTest {
                 )
             )
         )
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(records.size)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(records.size))
         every { healthDataModel.collectMetricsWithData(any()) } returns flowOf(PermissionsViewModel.CLASSES.take(4))
         captureScreen("data_view_metric_graph_with_entries") {
             DataViewView(
@@ -942,7 +1114,7 @@ abstract class BaseScreenRoborazziTest {
                 )
             )
         )
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(8)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(8))
         every { healthDataModel.collectMetricsWithData(any()) } returns flowOf(PermissionsViewModel.CLASSES.take(4))
         captureScreen("data_view_metric_graph_multi_series") {
             DataViewView(
@@ -1003,7 +1175,7 @@ abstract class BaseScreenRoborazziTest {
                 )
             )
         )
-        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(8)
+        every { healthDataModel.collectRecordCount(dataView) } returns flowOf(HealthDataModel.RecordCount(8))
         every { healthDataModel.collectMetricsWithData(any()) } returns flowOf(PermissionsViewModel.CLASSES.take(4))
         captureScreen("data_view_metric_graph_bars_multi_series") {
             DataViewView(
@@ -1015,16 +1187,202 @@ abstract class BaseScreenRoborazziTest {
         }
     }
 
+    // The chart readout panel (#137), idle and with a bucket selected, for each chart kind. These
+    // render the chart component directly with the selection hoisted, since a screenshot cannot tap.
+
+    @Test
+    fun chartReadoutLineIdleScreen() {
+        captureReadout("chart_readout_line_idle", readoutLineSeries(), readoutLineSettings(), selectedSlot = null)
+    }
+
+    @Test
+    fun chartReadoutLineSelectedScreen() {
+        captureReadout("chart_readout_line_selected", readoutLineSeries(), readoutLineSettings(), selectedSlot = 6)
+    }
+
+    @Test
+    fun chartReadoutBarsIdleScreen() {
+        captureReadout("chart_readout_bars_idle", readoutBarSeries(), readoutBarSettings(), selectedSlot = null)
+    }
+
+    @Test
+    fun chartReadoutBarsSelectedScreen() {
+        captureReadout("chart_readout_bars_selected", readoutBarSeries(), readoutBarSettings(), selectedSlot = 1)
+    }
+
+    @Test
+    fun chartReadoutBandIdleScreen() {
+        captureReadout("chart_readout_band_idle", readoutBandSeries(), readoutBandSettings(), selectedSlot = null)
+    }
+
+    @Test
+    fun chartReadoutBandSelectedScreen() {
+        captureReadout("chart_readout_band_selected", readoutBandSeries(), readoutBandSettings(), selectedSlot = 3)
+    }
+
+    @Test
+    fun chartRangeHourByHourScreen() {
+        val dataView = DataView(
+            id = 1,
+            type = ViewType.CHART,
+            records = listOf(RecordSelection(PermissionsViewModel.CLASSES.first())),
+            chartSettings = readoutBandSettings()
+        )
+        val viewModel = mockDataViewAdapterViewModel(info = DataViewInfo(id = 1, name = "Heart rate"), view = dataView)
+        val healthDataModel = mockHealthDataModel()
+        val day = readoutBandDay()
+        val range = ChartRange(day, day.plusSeconds(24 * 3_600L), BucketSize.HOUR)
+        // The same readings as the band readout's week, drawn hour by hour for its selected day.
+        val hourly = readoutBandSeries(range)
+        every { healthDataModel.collectSeriesInRange(dataView, range) } returns
+            flowOf(HealthDataModel.LoadedSeries(listOf(hourly), HealthDataModel.ChartLoadIssues()))
+        captureScreen("chart_range_hour_by_hour") {
+            ChartRangeScreen(
+                viewId = 1,
+                range = range,
+                onBack = {},
+                onOpenRange = {},
+                viewModel = viewModel,
+                healthDataModel = healthDataModel
+            )
+        }
+    }
+
+    private fun readoutLineSettings() = ChartSettings(timeWindow = TimeWindow.HOURS_24, bucketSize = BucketSize.HOUR)
+
+    private fun readoutLineSeries() = HealthDataModel.MetricSeries(
+        label = "Heart rate",
+        unit = "bpm",
+        points = hourlyIntradayPoints(),
+        bucketSize = BucketSize.HOUR
+    )
+
+    private fun readoutBarSettings() = ChartSettings(
+        chartType = ChartType.BARS,
+        aggregation = AggregationMode.SUM,
+        bucketSize = BucketSize.WEEK,
+        yAxisMode = YAxisMode.START_AT_ZERO,
+        timeWindow = TimeWindow.DAYS_90
+    )
+
+    /** Four Monday-started weeks of step totals; the second spans a month boundary. */
+    private fun readoutBarSeries() = HealthDataModel.MetricSeries(
+        label = "Steps",
+        unit = "count",
+        points = listOf(41_200.0, 52_340.0, 38_800.0, 47_100.0).mapIndexed { week, total ->
+            HealthDataModel.MetricPoint(LocalDate.of(2026, 1, 19).plusWeeks(week.toLong()), total)
+        },
+        yAxisMode = YAxisMode.START_AT_ZERO,
+        bucketSize = BucketSize.WEEK,
+        aggregation = AggregationMode.SUM
+    )
+
+    private fun readoutBandSettings() = ChartSettings(
+        aggregation = AggregationMode.MIN_MAX_AVG,
+        timeWindow = TimeWindow.DAYS_7
+    )
+
+    /** The start of the band readout's selected day (slot 3), in the screenshots' UTC. */
+    private fun readoutBandDay(): Instant =
+        FIXED_NOW.atZone(ZoneId.of("UTC")).toLocalDate().minusDays(3).atStartOfDay(ZoneId.of("UTC")).toInstant()
+
+    /**
+     * A week of heart-rate readings ending at the frozen clock: hourly overnight, every half hour by
+     * day, every five minutes through a late-afternoon run. Feb 12's run peaks at 141 bpm at 4:05 PM
+     * and its night bottoms out at 52 bpm at 3:12 AM.
+     */
+    private fun readoutHeartRateReadings(): List<Record> {
+        val utc = ZoneId.of("UTC")
+        val selectedDay = readoutBandDay()
+        val start = selectedDay.minusSeconds(3 * 86_400L)
+        return generateSequence(start) { at ->
+            val hour = at.atZone(utc).hour
+            at.plusSeconds(60L * if (hour < 6) 60 else if (hour in 15..16) 5 else 30)
+        }.takeWhile { it < FIXED_NOW }.map { at ->
+            val local = at.atZone(utc)
+            val day = local.dayOfYear
+            val minutes = local.hour * 60 + local.minute
+            val bpm = when (local.hour) {
+                in 0..5 -> 57.0 + day % 3
+                15, 16 -> 96.0 + 18.0 * kotlin.math.sin(minutes / 40.0) + day % 4
+                else -> 70.0 + 6.0 * kotlin.math.sin(minutes / 90.0) + day % 3
+            }
+            restingHeartRate(at, bpm.toLong())
+        }.toList() + restingHeartRate(selectedDay.plusSeconds(3 * 3_600L + 12 * 60), 52) +
+            restingHeartRate(selectedDay.plusSeconds(16 * 3_600L + 5 * 60), 141)
+    }
+
+    private fun restingHeartRate(at: Instant, bpm: Long): Record = RestingHeartRateRecord(
+        time = at,
+        zoneOffset = java.time.ZoneOffset.UTC,
+        beatsPerMinute = bpm,
+        metadata = Metadata.manualEntry()
+    )
+
+    /**
+     * The band readout's heart-rate week as the app aggregates it, or, given [range], that range
+     * alone: both come from [readoutHeartRateReadings], so the two screens' numbers agree.
+     */
+    private fun readoutBandSeries(range: ChartRange? = null): HealthDataModel.MetricSeries {
+        val settings = MetricChartSettings(
+            aggregation = AggregationMode.MIN_MAX_AVG,
+            timeWindow = TimeWindow.ALL,
+            bucketSize = range?.bucketSize ?: BucketSize.DAY
+        )
+        val view = DataView(
+            id = 1,
+            type = ViewType.CHART,
+            records = listOf(RecordSelection(RestingHeartRateRecord::class.qualifiedName!!, settings)),
+            // The batch aggregation windows by the view's own setting from the real clock; the
+            // readings are dated to the frozen one, so take them all.
+            chartSettings = readoutBandSettings().copy(timeWindow = TimeWindow.ALL)
+        )
+        val readings = readoutHeartRateReadings().filter {
+            range == null || (it as RestingHeartRateRecord).time.let { at -> at >= range.start && at < range.end }
+        }
+        return DefaultHealthDataAggregationEngine(DefaultHealthRecordMeasurementExtractor())
+            .aggregateMetricSeriesList(view, readings)
+            .single()
+            .copy(label = "Heart rate")
+    }
+
+    private fun captureReadout(
+        name: String,
+        series: HealthDataModel.MetricSeries,
+        settings: ChartSettings,
+        selectedSlot: Int?
+    ) {
+        captureScreen(name) {
+            Column(Modifier.padding(horizontal = 11.dp, vertical = 16.dp)) {
+                MetricOverTimeChart(
+                    seriesList = listOf(series),
+                    settings = settings,
+                    selectedSlot = selectedSlot,
+                    onSelectedSlotChange = {},
+                    onOpenEntries = {},
+                    onShareClick = {},
+                    onOpenRange = {}
+                )
+            }
+        }
+    }
+
     private fun captureScreen(name: String, darkTheme: Boolean = false, content: @Composable () -> Unit) {
         captureRoboImage("src/test/screenshots/${name}_$sizeBucket.png") {
-            CompositionLocalProvider(
-                LocalClock provides FIXED_CLOCK,
-                LocalPagerCameraDistance provides RENDER_CAMERA_DISTANCE
-            ) {
-                HealthDisconnectTheme(darkTheme = darkTheme, dynamicColor = false) {
-                    Surface {
-                        content()
-                    }
+            ScreenFrame(darkTheme, content)
+        }
+    }
+
+    /** The frame every capture renders in, shared so a pre-capture assertion sees the same screen. */
+    @Composable
+    private fun ScreenFrame(darkTheme: Boolean = false, content: @Composable () -> Unit) {
+        CompositionLocalProvider(
+            LocalClock provides FIXED_CLOCK,
+            LocalPagerCameraDistance provides RENDER_CAMERA_DISTANCE
+        ) {
+            HealthDisconnectTheme(darkTheme = darkTheme, dynamicColor = false) {
+                Surface {
+                    content()
                 }
             }
         }
@@ -1076,8 +1434,10 @@ abstract class BaseScreenRoborazziTest {
         val healthDataModel = mockk<HealthDataModel>()
         every { healthDataModel.collectMetricsWithData(any()) } returns flowOf(PermissionsViewModel.CLASSES.take(4))
         every { healthDataModel.collectData(any(), any()) } returns flowOf(emptyList<Record>())
-        every { healthDataModel.collectRecordCount(any()) } returns flowOf(0)
+        every { healthDataModel.collectRecordCount(any()) } returns flowOf(HealthDataModel.RecordCount(0))
         every { healthDataModel.collectAggregatedSeries(any()) } returns flowOf(emptyList())
+        every { healthDataModel.collectChartLoadIssues(any()) } returns flowOf(HealthDataModel.ChartLoadIssues())
+        every { healthDataModel.collectMetricProbeFailures() } returns flowOf(emptyList())
         every { healthDataModel.aggregateMetricSeriesList(any(), any()) } returns emptyList()
         every { healthDataModel.aggregateMetricSeries(any(), any()) } returns null
         every { healthDataModel.recordSelectionLabel(any()) } returns "Metric"

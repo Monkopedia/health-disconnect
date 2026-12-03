@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.records.Record
 import com.monkopedia.healthdisconnect.DataViewAdapterViewModel
+import com.monkopedia.healthdisconnect.DefaultHealthRecordMeasurementExtractor
 import com.monkopedia.healthdisconnect.EntriesExportMode
 import com.monkopedia.healthdisconnect.HealthDataModel
 import com.monkopedia.healthdisconnect.GraphSharePreferences
@@ -58,6 +59,7 @@ import com.monkopedia.healthdisconnect.R
 import com.monkopedia.healthdisconnect.WidgetPinSuccessReceiver
 import com.monkopedia.healthdisconnect.buildAggregatedEntriesCsv
 import com.monkopedia.healthdisconnect.buildRawEntriesCsv
+import com.monkopedia.healthdisconnect.includeRawSamplesFlow
 import com.monkopedia.healthdisconnect.chartSeriesColors
 import com.monkopedia.healthdisconnect.graphShareDataStore
 import com.monkopedia.healthdisconnect.incrementGraphShareDialogCount
@@ -72,8 +74,8 @@ import com.monkopedia.healthdisconnect.widgetBindingsFlow
 import com.monkopedia.healthdisconnect.writeGraphSharePng
 import com.monkopedia.healthdisconnect.writeEntriesCsvToCache
 import org.koin.androidx.compose.koinViewModel
-import com.monkopedia.healthdisconnect.recordDetailsText
 import com.monkopedia.healthdisconnect.model.BucketSize
+import com.monkopedia.healthdisconnect.model.ChartRange
 import com.monkopedia.healthdisconnect.model.ChartSettings
 import com.monkopedia.healthdisconnect.model.ViewType
 import com.monkopedia.healthdisconnect.model.MetricChartSettings
@@ -84,9 +86,11 @@ import com.monkopedia.healthdisconnect.model.isConfigValid
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,7 +107,9 @@ fun DataViewView(
     permissionsViewModel: PermissionsViewModel = koinViewModel(),
     headerPageOffset: Float = 0f,
     showHeader: Boolean = true,
-    onOpenEntriesRequested: (Int) -> Unit = {}
+    onOpenEntriesRequested: (Int) -> Unit = {},
+    onOpenRangeRequested: (viewId: Int, range: ChartRange) -> Unit = { _, _ -> },
+    onOpenEntriesInRangeRequested: (viewId: Int, range: ChartRange) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     // Error strings resolved at composition rather than via context.getString in the action
@@ -180,10 +186,16 @@ fun DataViewView(
     ) { healthDataModel.collectAggregatedSeries(view!!) }
     val recordCount by recordCountFlow.collectAsState(initial = null)
     val metricSeriesList by metricSeriesFlow.collectAsState(initial = null)
+    // The tapped chart bucket. Plain (not saveable) state, cleared whenever the plotted data or
+    // its layout changes and dropped when the screen leaves composition.
+    var chartSelection by remember(view!!.id, view!!.chartSettings, metricSeriesList) { mutableStateOf<Int?>(null) }
+    val chartLoadIssuesFlow = remember(view!!.id) { healthDataModel.collectChartLoadIssues(view!!.id) }
+    val chartLoadIssues by chartLoadIssuesFlow.collectAsState(initial = HealthDataModel.ChartLoadIssues())
     val isShowingChart = rememberSaveable(view!!.id) { mutableStateOf(true) }
     val isEditing =
         rememberSaveable(view!!.id) { mutableStateOf(!info.isConfigValid || !view.isConfigValid) }
     var selectedEntryForDetails by remember(view!!.id) { mutableStateOf<Record?>(null) }
+    val entryDetailsMeasurementExtractor = remember { DefaultHealthRecordMeasurementExtractor() }
     var showAddMetricDialog by rememberSaveable(view!!.id) { mutableStateOf(false) }
     var showDeleteViewConfirmation by rememberSaveable(view!!.id) { mutableStateOf(false) }
     var replaceMetricTargetKey by rememberSaveable(view!!.id) { mutableStateOf<String?>(null) }
@@ -203,6 +215,7 @@ fun DataViewView(
     }
     var isEntriesExporting by rememberSaveable(view!!.id) { mutableStateOf(false) }
     var entriesExportError by rememberSaveable(view!!.id) { mutableStateOf<String?>(null) }
+    var entriesExportIssues by remember(view!!.id) { mutableStateOf<HealthDataModel.ChartLoadIssues?>(null) }
     var addWidgetError by rememberSaveable(view!!.id) { mutableStateOf<String?>(null) }
     val actionScope = rememberCoroutineScope()
     val refreshLabelFormatter = remember { DateTimeFormatter.ofPattern("h:mm:ss a") }
@@ -329,13 +342,14 @@ fun DataViewView(
                 val currentView = view!!
                 val csvText = when (mode) {
                     EntriesExportMode.AGGREGATED -> {
-                        val series = healthDataModel.loadAggregatedSeriesForExport(currentView)
-                        buildAggregatedEntriesCsv(currentView, series)
+                        val exported = healthDataModel.loadAggregatedSeriesForExport(currentView)
+                        entriesExportIssues = exported.issues.takeUnless { it.isComplete }
+                        buildAggregatedEntriesCsv(currentView, exported.series, exported.issues.truncatedSince)
                     }
 
                     EntriesExportMode.RAW -> {
                         val records = healthDataModel.loadRawDataForExport(currentView)
-                        buildRawEntriesCsv(records)
+                        buildRawEntriesCsv(records, context.includeRawSamplesFlow().first())
                     }
                 }
                 val file = withContext(Dispatchers.IO) {
@@ -571,19 +585,21 @@ fun DataViewView(
                                     reserveLegendRows = view!!.records.size.coerceIn(1, HealthDataModel.MAX_CHART_SERIES)
                                 )
                             } else if (metricSeriesList!!.isEmpty()) {
-                                val hasAnyEntries = (recordCount ?: 0) > 0
+                                val hasAnyEntries = (recordCount?.count ?: 0) > 0
                                 GraphStatePlaceholder(
                                     isLoading = false,
                                     message = stringResource(
-                                        if (hasAnyEntries) {
-                                            R.string.data_view_no_graphable_with_hint
-                                        } else {
-                                            R.string.data_view_no_graphable
-                                        }
+                                        chartLoadIssues.readFailure?.messageRes()
+                                            ?: if (hasAnyEntries) {
+                                                R.string.data_view_no_graphable_with_hint
+                                            } else {
+                                                R.string.data_view_no_graphable
+                                            }
                                     ),
                                     reserveLegendRows = view!!.records.size.coerceIn(1, HealthDataModel.MAX_CHART_SERIES)
                                 )
                             } else {
+                                ChartLoadIssueNotices(chartLoadIssues)
                                 if (view!!.records.size > HealthDataModel.MAX_CHART_SERIES) {
                                     Text(
                                         stringResource(
@@ -596,6 +612,10 @@ fun DataViewView(
                                 MetricOverTimeChart(
                                     seriesList = metricSeriesList!!,
                                     settings = view!!.chartSettings,
+                                    selectedSlot = chartSelection,
+                                    onSelectedSlotChange = { chartSelection = it },
+                                    onOpenEntries = { onOpenEntriesInRangeRequested(view!!.id, it) },
+                                    onOpenRange = { onOpenRangeRequested(view!!.id, it) },
                                     onShareClick = if (hasGraphShareData) {
                                         {
                                             if (isGraphShareInProgress) return@MetricOverTimeChart
@@ -672,7 +692,9 @@ fun DataViewView(
     }
 
     if (showAddMetricDialog) {
-        val available = healthDataModel.collectMetricsWithData().collectAsState(initial = null).value
+        // Remembered: an empty cached result re-probes on every collect (38 reads), so collect once
+        // per dialog opening, not on every recomposition.
+        val available = remember { healthDataModel.collectMetricsWithData() }.collectAsState(initial = null).value
         val typesWithData = (available ?: PermissionsViewModel.CLASSES).toList()
         val existingSelectionKeys = selectedSelections.map { it.selectionKey() }.toSet()
         AlertDialog(
@@ -721,7 +743,9 @@ fun DataViewView(
 
     val metricToReplace = replaceMetricTargetKey
     if (metricToReplace != null) {
-        val available = healthDataModel.collectMetricsWithData().collectAsState(initial = null).value
+        // Remembered: an empty cached result re-probes on every collect (38 reads), so collect once
+        // per dialog opening, not on every recomposition.
+        val available = remember { healthDataModel.collectMetricsWithData() }.collectAsState(initial = null).value
         val typesWithData = (available ?: PermissionsViewModel.CLASSES).toList()
         val targetSelection = selectedSelections.firstOrNull { it.selectionKey() == metricToReplace }
         AlertDialog(
@@ -828,7 +852,8 @@ fun DataViewView(
     }
 
     if (showEntriesExportModeDialog) {
-        GraphEntriesExportModeDialog(
+        EntriesExportModeDialog(
+            testTagPrefix = "graph_entries_export",
             onDismiss = { showEntriesExportModeDialog = false },
             onExportModeSelected = { mode ->
                 showEntriesExportModeDialog = false
@@ -849,6 +874,10 @@ fun DataViewView(
                 launchEntriesExport(mode)
             }
         )
+    }
+
+    entriesExportIssues?.let { issues ->
+        ExportIncompleteDialog(issues, onDismiss = { entriesExportIssues = null })
     }
 
     entriesExportError?.let { message ->
@@ -941,7 +970,11 @@ fun DataViewView(
     }
 
     selectedEntryForDetails?.let { record ->
-        val details = recordDetailsText(record)
+        val details = recordDetailsTextForView(
+            view = view!!,
+            record = record,
+            measurementExtractor = entryDetailsMeasurementExtractor
+        )
         LaunchedEffect(record) {
             if (Log.isLoggable(ENTRY_DETAILS_LOG_TAG, Log.DEBUG)) {
                 Log.d(ENTRY_DETAILS_LOG_TAG, details)
@@ -961,6 +994,32 @@ fun DataViewView(
                     Text(stringResource(R.string.data_view_close))
                 }
             }
+        )
+    }
+}
+
+internal fun HealthDataModel.ReadFailure.messageRes(): Int = when (this) {
+    HealthDataModel.ReadFailure.RATE_LIMITED -> R.string.data_view_chart_rate_limited
+    HealthDataModel.ReadFailure.OTHER -> R.string.data_view_chart_read_failed
+}
+
+/** Says why a drawn chart may show less than the data Health Connect holds (issue #112). */
+@Composable
+internal fun ChartLoadIssueNotices(issues: HealthDataModel.ChartLoadIssues) {
+    issues.readFailure?.let { failure ->
+        Text(
+            stringResource(failure.messageRes()),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    issues.truncatedSince?.let { since ->
+        val date = since.atZone(ZoneId.systemDefault()).toLocalDate()
+            .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+        Text(
+            stringResource(R.string.data_view_chart_truncated, date),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

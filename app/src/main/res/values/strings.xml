@@ -23,12 +23,16 @@
     <string name="create_view_title">Create View</string>
     <string name="create_view_select_base_metric">Select a base metric:</string>
     <string name="create_view_no_data">No health data found.\n\nHealth Disconnect reads data from Health Connect. Make sure another app (like Google Fit, Samsung Health, or Fitbit) is syncing data to Health Connect.</string>
+    <string name="create_view_probe_rate_limited">Health Connect is temporarily limiting how often this app can read, so these data types could not be checked: %1$s.</string>
+    <string name="create_view_probe_read_failed">These data types could not be read from Health Connect: %1$s.</string>
+    <string name="create_view_probe_retry">Try again</string>
     <string name="rename_view_title">Rename View</string>
 
     <string name="permissions_no_sdk_title">No Health Connect Found!</string>
     <string name="permissions_no_sdk_body">It appears this device cannot store Health Connect data. Without this, Health Disconnect is not useful on this device.</string>
     <string name="permissions_update_required_title">Health Connect Requires an Update</string>
     <string name="permissions_launch_update">Launch Update</string>
+    <string name="permissions_update_unavailable">No app store or browser could open Health Connect. Install or update Health Connect, then reopen Health Disconnect.</string>
     <string name="permissions_grant">Grant Permissions</string>
     <string name="permissions_ignore">Ignore</string>
     <string name="permissions_rationale_emphasis">Health data</string>
@@ -51,9 +55,17 @@
         <item quantity="other">Graph (%1$d months)</item>
     </plurals>
     <string name="data_view_no_graphable">No graphable metric values available yet.</string>
+    <string name="data_view_chart_rate_limited">Health Connect is temporarily limiting how often this app can read, so some of this data could not be loaded. Pull to refresh later to try again.</string>
+    <string name="data_view_chart_read_failed">Some of this data could not be read from Health Connect, so this chart may be incomplete.</string>
+    <string name="data_view_chart_truncated">Showing data since %1$s. Older history was not loaded.</string>
+    <string name="data_view_export_incomplete_title">Export is incomplete</string>
+    <string name="data_view_export_truncated">This export includes data since %1$s. Older history was not loaded.</string>
+    <string name="data_view_export_rate_limited">Health Connect is temporarily limiting how often this app can read, so some data is missing from this export. Try again later.</string>
+    <string name="data_view_export_read_failed">Some data could not be read from Health Connect, so this export may be incomplete.</string>
     <string name="data_view_no_graphable_with_hint">No graphable values in the current filters. Try setting Time window to All.</string>
     <string name="data_view_showing_first_metrics">Showing first %1$d selected metrics.</string>
     <string name="data_view_entries_count">Entries (%1$d)</string>
+    <string name="data_view_entries_count_at_least">Entries (%1$d+)</string>
     <string name="data_view_view_entries">View entries</string>
     <string name="data_view_back">Back</string>
     <string name="data_view_entries_for">Entries - %1$s</string>
@@ -98,8 +110,33 @@
     <string name="data_view_discard">Discard</string>
     <string name="data_view_cancel">Cancel</string>
     <string name="data_view_normalized">Normalized</string>
-    <string name="data_view_max_format">%1$s max: %2$s%3$s</string>
-    <string name="data_view_min_format">%1$s min: %2$s%3$s</string>
+    <string name="chart_readout_hint">Tap the graph for details</string>
+    <string name="chart_readout_max">Max</string>
+    <string name="chart_readout_min">Min</string>
+    <string name="chart_readout_average">Average</string>
+    <string name="chart_readout_total">Total</string>
+    <!-- A readout caption naming which series a value belongs to, e.g. "Steps · Max". -->
+    <string name="chart_readout_series_caption">%1$s · %2$s</string>
+    <!-- The selected bar of a weekly chart, e.g. "Week of Jan 12 – 18". -->
+    <string name="chart_readout_week_of">Week of %1$s</string>
+    <string name="chart_readout_no_value">–</string>
+    <string name="chart_readout_clear">Clear selection</string>
+    <!-- Opens the selected day zoomed in, e.g. "Show Thu hour by hour". -->
+    <string name="chart_readout_show_day_hourly">Show %1$s hour by hour</string>
+    <string name="chart_readout_show_week_daily">Show this week day by day</string>
+    <!-- Opens the selected month zoomed in, e.g. "Show February day by day". -->
+    <string name="chart_readout_show_month_daily">Show %1$s day by day</string>
+    <!-- The zoomed chart's subtitle, e.g. "Thu, Feb 12 · Hour by hour". -->
+    <string name="chart_range_hourly">%1$s · Hour by hour</string>
+    <string name="chart_range_daily">%1$s · Day by day</string>
+    <!-- Shown when a chart or entries route names a view that has since been deleted. -->
+    <string name="route_view_deleted">This view no longer exists.</string>
+    <string name="route_range_invalid">This time range can\'t be shown.</string>
+    <!-- A selected chart bucket's entries (issue #139). -->
+    <string name="data_view_entries_range_empty">No entries in this range.</string>
+    <string name="data_view_entries_range_truncated">Showing the newest entries in this range, back to %1$s. Older entries were not loaded.</string>
+    <string name="data_view_entries_rate_limited">Health Connect is temporarily limiting how often this app can read, so some entries could not be loaded. Try again later.</string>
+    <string name="data_view_entries_read_failed">Some entries could not be read from Health Connect, so this list may be incomplete.</string>
     <string name="data_view_entry_details_title">Entry Details</string>
     <string name="data_view_close">Close</string>
     <string name="data_view_last_refreshed">Last refreshed: %1$s</string>
@@ -108,6 +145,7 @@
     <string name="data_view_export_mode_message">Choose what to export as CSV.</string>
     <string name="data_view_export_aggregated">Aggregated values</string>
     <string name="data_view_export_raw">All raw entries in time window</string>
+    <string name="data_view_export_include_samples">Include every sample in raw entries (large; may not open in spreadsheet apps)</string>
     <string name="data_view_export_warning_title">Before You Share</string>
     <string name="data_view_export_warning_message">Health Disconnect does not use the internet. Once this export leaves the app, you are responsible for keeping it safe.</string>
     <string name="data_view_export_continue">Continue</string>

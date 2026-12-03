@@ -5,6 +5,7 @@ import com.monkopedia.healthdisconnect.model.AggregationMode
 import com.monkopedia.healthdisconnect.model.BucketSize
 import com.monkopedia.healthdisconnect.model.DataView
 import com.monkopedia.healthdisconnect.model.MetricChartSettings
+import com.monkopedia.healthdisconnect.model.RecordSelection
 import com.monkopedia.healthdisconnect.model.TimeWindow
 import com.monkopedia.healthdisconnect.model.UnitPreference
 import java.time.temporal.ChronoUnit
@@ -28,17 +29,59 @@ interface HealthDataAggregationEngine {
     fun metricDefaultsFromView(view: DataView): MetricChartSettings
     fun aggregateMetricSeriesList(view: DataView, records: List<Record>): List<HealthDataModel.MetricSeries>
     fun aggregateMetricSeries(view: DataView, records: List<Record>): HealthDataModel.MetricSeries?
+    /**
+     * Streams [view]'s series from readings in [start]..[now] (all of them when [start] is null), so
+     * a caller can chart the view's own window or any other range of it.
+     */
     fun collectAggregatedSeries(
         view: DataView,
+        start: Instant?,
         now: Instant,
+        zoneId: ZoneId,
         maxSeries: Int,
         pageReader: suspend (
             cls: KClass<out Record>,
             start: Instant,
             end: Instant,
             onPage: (List<Record>) -> Unit
-        ) -> Unit
+        ) -> Unit,
+        dailyTotalsReader: DailyTotalsReader? = null
     ): Flow<List<HealthDataModel.MetricSeries>>
+}
+
+/**
+ * Health Connect's own daily totals for a cumulative metric (steps), one measurement per local day
+ * stamped at the day's start, for charts bucketed by day, week or month. Returns null when it
+ * cannot serve this record type or bucket size, and the engine reads raw records instead.
+ */
+typealias DailyTotalsReader = suspend (
+    cls: KClass<out Record>,
+    start: Instant,
+    end: Instant,
+    bucketSize: BucketSize
+) -> List<MetricMeasurement>?
+
+/**
+ * Which of a view's series appear, the one rule both aggregation paths apply so the chart, readout,
+ * share image, widget and CSV agree: in selection order, drop the selections without data, then
+ * keep the first [maxSeries]. [series] has one entry per selection, null when it has no data.
+ *
+ * While streaming, a selection with no data yet that is still being read ([pending]) may get data,
+ * and would then take a slot ahead of every later series. So it holds its slot without showing:
+ * a series appears only once nothing can displace it, and never disappears again. Once nothing is
+ * pending the result is exactly the batch one.
+ */
+internal fun <T : Any> shownSeries(
+    series: List<T?>,
+    maxSeries: Int,
+    pending: (index: Int) -> Boolean = { false }
+): List<T> = buildList {
+    var slotsHeld = 0
+    for ((index, entry) in series.withIndex()) {
+        if (slotsHeld == maxSeries) break
+        if (entry != null) add(entry)
+        if (entry != null || pending(index)) slotsHeld++
+    }
 }
 
 class DefaultHealthDataAggregationEngine(
@@ -85,6 +128,7 @@ class DefaultHealthDataAggregationEngine(
             val baseLabel = PermissionsViewModel.recordLabel(cls)
             val label = measurementExtractor.metricLabel(cls, selection.metricKey) ?: baseLabel
             AggregationMetricSelection(
+                selection = selection,
                 recordClass = cls,
                 label = label,
                 metricKey = selection.metricKey,
@@ -94,8 +138,8 @@ class DefaultHealthDataAggregationEngine(
 
         if (selectedMetrics.isEmpty()) return emptyList()
 
-        return selectedMetrics
-            .mapNotNull { selection ->
+        val series = selectedMetrics
+            .map { selection ->
                 val measurements = records
                     .asSequence()
                     .filter { selection.recordClass.isInstance(it) }
@@ -110,7 +154,7 @@ class DefaultHealthDataAggregationEngine(
                         viewWindowStart == null || !measurement.timestamp.isBefore(viewWindowStart)
                     }
                     .toList()
-                if (measurements.isEmpty()) return@mapNotNull null
+                if (measurements.isEmpty()) return@map null
 
                 val mode = selection.metricSettings.aggregation
                 val grouped = measurements
@@ -125,8 +169,8 @@ class DefaultHealthDataAggregationEngine(
                     )
                 }
                 val band = bandFor(mode) {
-                    grouped.map { (instant, values) ->
-                        instant to (values.minOf { it.value } to values.maxOf { it.value })
+                    grouped.mapValues { (_, values) ->
+                        BucketAccumulator().apply { values.forEach { add(it.value, it.timestamp) } }
                     }
                 }
                 buildMetricSeries(
@@ -136,10 +180,12 @@ class DefaultHealthDataAggregationEngine(
                     band = band,
                     peakValue = measurements.maxOf { it.value },
                     minValue = measurements.minOf { it.value },
-                    settings = selection.metricSettings
+                    averageValue = measurements.map { it.value }.average(),
+                    settings = selection.metricSettings,
+                    selection = selection.selection
                 )
             }
-            .take(HealthDataModel.MAX_CHART_SERIES)
+        return shownSeries(series, HealthDataModel.MAX_CHART_SERIES)
     }
 
     override fun aggregateMetricSeries(view: DataView, records: List<Record>): HealthDataModel.MetricSeries? {
@@ -148,83 +194,135 @@ class DefaultHealthDataAggregationEngine(
 
     override fun collectAggregatedSeries(
         view: DataView,
+        start: Instant?,
         now: Instant,
+        zoneId: ZoneId,
         maxSeries: Int,
         pageReader: suspend (
             cls: KClass<out Record>,
             start: Instant,
             end: Instant,
             onPage: (List<Record>) -> Unit
-        ) -> Unit
+        ) -> Unit,
+        dailyTotalsReader: DailyTotalsReader?
     ): Flow<List<HealthDataModel.MetricSeries>> = channelFlow {
-        val zoneId = ZoneId.systemDefault()
-        val viewWindowStart = windowStart(view.chartSettings.timeWindow, now)
         val selectedByType = view.records.mapNotNull { selection ->
             val cls = PermissionsViewModel.classForFqn(selection.fqn)
                 ?: return@mapNotNull null
             val baseLabel = PermissionsViewModel.recordLabel(cls)
             val label = measurementExtractor.metricLabel(cls, selection.metricKey) ?: baseLabel
             StreamingMetricState(
+                selection = selection,
                 recordClass = cls,
                 label = label,
                 metricSettings = selection.metricSettings ?: metricDefaultsFromView(view),
                 metricKey = selection.metricKey
             )
-        }.take(maxSeries)
+        }
 
         if (selectedByType.isEmpty()) {
             trySend(emptyList())
             return@channelFlow
         }
 
-        val queryStart = viewWindowStart ?: Instant.EPOCH
+        val queryStart = start ?: Instant.EPOCH
+        fun fold(metricState: StreamingMetricState, measurement: MetricMeasurement) {
+            if (metricState.unit == null && !measurement.unitLabel.isNullOrBlank()) {
+                metricState.unit = measurement.unitLabel
+            }
+            metricState.peakValue = max(metricState.peakValue ?: measurement.value, measurement.value)
+            metricState.minValue = min(metricState.minValue ?: measurement.value, measurement.value)
+            metricState.readingSum += measurement.value
+            metricState.readingCount += 1
+            val bucketInstant = toBucketInstant(
+                measurement.timestamp,
+                metricState.metricSettings.bucketSize,
+                zoneId
+            )
+            metricState.buckets.getOrPut(bucketInstant) { BucketAccumulator() }
+                .add(measurement.value, measurement.timestamp)
+        }
+
+        /**
+         * Serves a series from Health Connect's daily totals when [dailyTotalsReader] can,
+         * returning false when the series still needs raw records. Each day's total is one value
+         * in its chart bucket, so SUM charts the bucket's total and AVERAGE/MIN/MAX the average,
+         * smallest and largest day in it. Days are stamped at local midnight, which may precede
+         * [start], so they are not window-filtered: the first day is a whole day.
+         *
+         * Max/min are the highest and lowest plotted bucket — single records do not exist here —
+         * and min skips the bucket still in progress, whose total is partial. A failed read counts
+         * as served (an empty series): retrying it as a full raw scan would spend far more of the
+         * same read quota.
+         */
+        suspend fun foldDailyTotals(metricState: StreamingMetricState): Boolean {
+            if (dailyTotalsReader == null) return false
+            try {
+                val bucketSize = metricState.metricSettings.bucketSize
+                val totals = dailyTotalsReader(metricState.recordClass, queryStart, now, bucketSize)
+                    ?: return false
+                metricState.fromDailyTotals = true
+                totals.forEach { fold(metricState, it) }
+                val mode = metricState.metricSettings.aggregation
+                val plotted = metricState.buckets.mapValues { (_, bucket) -> bucket.aggregated(mode) }
+                val inProgress = toBucketInstant(now, bucketSize, zoneId)
+                metricState.peakValue = plotted.values.maxOrNull()
+                metricState.minValue = plotted.filterKeys { it != inProgress }.values.minOrNull()
+                    ?: plotted.values.minOrNull()
+            } catch (exception: Exception) {
+                if (exception is CancellationException) {
+                    throw exception
+                }
+                // Log the kind of failure, never the throwable. See errorLabel in StorageJson.kt.
+                Log.w(
+                    LOG_TAG,
+                    "Failed to read totals for ${metricState.recordClass.simpleName} (${exception.errorLabel()})"
+                )
+            }
+            metricState.read = true
+            trySend(buildStreamingSeries(selectedByType, maxSeries))
+            return true
+        }
+
+        /** Already behind [maxSeries] series with data, so nothing [metricState] reads could show. */
+        fun crowdedOut(metricState: StreamingMetricState) =
+            selectedByType.takeWhile { it !== metricState }.count { it.buckets.isNotEmpty() } >= maxSeries
+
         selectedByType.groupBy { it.recordClass }.forEach { (recordClass, statesForClass) ->
+            val (skipped, wanted) = statesForClass.partition(::crowdedOut)
+            skipped.forEach { it.read = true }
+            val rawStates = wanted.filterNot { foldDailyTotals(it) }
+            if (rawStates.isEmpty()) return@forEach
             try {
                 pageReader(recordClass, queryStart, now) { pageRecords ->
                     pageRecords.forEach { record ->
-                        statesForClass.forEach { metricState ->
+                        rawStates.forEach { metricState ->
                             val measurement = extractMeasurement(
                                 record = record,
                                 unitPreference = metricState.metricSettings.unitPreference,
                                 metricKey = metricState.metricKey
                             ) ?: return@forEach
-                            if (viewWindowStart != null && measurement.timestamp.isBefore(viewWindowStart)) {
+                            if (start != null && measurement.timestamp.isBefore(start)) {
                                 return@forEach
                             }
-                            if (metricState.unit == null && !measurement.unitLabel.isNullOrBlank()) {
-                                metricState.unit = measurement.unitLabel
-                            }
-                            metricState.peakValue = when (val current = metricState.peakValue) {
-                                null -> measurement.value
-                                else -> kotlin.math.max(current, measurement.value)
-                            }
-                            metricState.minValue = when (val current = metricState.minValue) {
-                                null -> measurement.value
-                                else -> kotlin.math.min(current, measurement.value)
-                            }
-                            val bucketInstant = toBucketInstant(
-                                measurement.timestamp,
-                                metricState.metricSettings.bucketSize,
-                                zoneId
-                            )
-                            val bucket = metricState.buckets.getOrPut(bucketInstant) { BucketAccumulator() }
-                            bucket.add(measurement.value)
+                            fold(metricState, measurement)
                         }
                     }
-                    trySend(buildStreamingSeries(selectedByType))
+                    trySend(buildStreamingSeries(selectedByType, maxSeries))
                 }
             } catch (exception: Exception) {
                 if (exception is CancellationException) {
                     throw exception
                 }
+                // Log the kind of failure, never the throwable. See errorLabel in StorageJson.kt.
                 Log.w(
                     LOG_TAG,
-                    "Failed to read aggregation data for ${recordClass.qualifiedName}",
-                    exception
+                    "Failed to read aggregation data for ${recordClass.simpleName} (${exception.errorLabel()})"
                 )
             }
+            rawStates.forEach { it.read = true }
         }
-        trySend(buildStreamingSeries(selectedByType))
+        send(buildStreamingSeries(selectedByType, maxSeries))
     }
 
     companion object {
@@ -280,20 +378,18 @@ class DefaultHealthDataAggregationEngine(
         return measurementExtractor.extractMeasurement(record, unitPreference, metricKey)
     }
 
-    private fun buildStreamingSeries(states: List<StreamingMetricState>): List<HealthDataModel.MetricSeries> {
-        return states.mapNotNull { state ->
-            if (state.buckets.isEmpty()) return@mapNotNull null
+    private fun buildStreamingSeries(
+        states: List<StreamingMetricState>,
+        maxSeries: Int
+    ): List<HealthDataModel.MetricSeries> {
+        val series = states.map { state ->
+            if (state.buckets.isEmpty()) return@map null
             val mode = state.metricSettings.aggregation
             val instants = state.buckets.keys.toList()
             val aggregated = instants.map { instant ->
                 HealthDataModel.MetricPoint(instant = instant, value = state.buckets.getValue(instant).aggregated(mode))
             }
-            val band = bandFor(mode) {
-                instants.map { instant ->
-                    val bucket = state.buckets.getValue(instant)
-                    instant to (bucket.min to bucket.max)
-                }
-            }
+            val band = bandFor(mode) { state.buckets }
             buildMetricSeries(
                 label = state.label,
                 unit = state.unit,
@@ -301,25 +397,35 @@ class DefaultHealthDataAggregationEngine(
                 band = band,
                 peakValue = state.peakValue ?: 0.0,
                 minValue = state.minValue ?: 0.0,
-                settings = state.metricSettings
+                averageValue = state.readingSum / state.readingCount,
+                settings = state.metricSettings,
+                fromDailyTotals = state.fromDailyTotals,
+                selection = state.selection
             )
         }
+        return shownSeries(series, maxSeries) { index -> !states[index].read }
     }
 
+    /** A min/max/avg series' per-bucket envelope, and when each bucket's max and min were read. */
+    private class Band(
+        val min: List<HealthDataModel.MetricPoint>,
+        val max: List<HealthDataModel.MetricPoint>,
+        val times: List<HealthDataModel.BandExtremeTimes>
+    )
+
     /**
-     * For [AggregationMode.MIN_MAX_AVG] materializes the per-bucket (min, max) envelope from
-     * [entries]; null for every other mode. Kept in one place so the streaming and the batch
+     * For [AggregationMode.MIN_MAX_AVG] materializes the per-bucket envelope from [buckets] (in
+     * bucket order); null for every other mode. Kept in one place so the streaming and the batch
      * aggregation paths produce identical band shapes.
      */
-    private inline fun bandFor(
-        mode: AggregationMode,
-        entries: () -> List<Pair<Instant, Pair<Double, Double>>>
-    ): Pair<List<HealthDataModel.MetricPoint>, List<HealthDataModel.MetricPoint>>? {
+    private inline fun bandFor(mode: AggregationMode, buckets: () -> Map<Instant, BucketAccumulator>): Band? {
         if (mode != AggregationMode.MIN_MAX_AVG) return null
-        val bucketBounds = entries()
-        val min = bucketBounds.map { (instant, bounds) -> HealthDataModel.MetricPoint(instant, bounds.first) }
-        val max = bucketBounds.map { (instant, bounds) -> HealthDataModel.MetricPoint(instant, bounds.second) }
-        return min to max
+        val entries = buckets().entries
+        return Band(
+            min = entries.map { (instant, bucket) -> HealthDataModel.MetricPoint(instant, bucket.min) },
+            max = entries.map { (instant, bucket) -> HealthDataModel.MetricPoint(instant, bucket.max) },
+            times = entries.map { (_, bucket) -> HealthDataModel.BandExtremeTimes(bucket.maxAt, bucket.minAt) }
+        )
     }
 
     /**
@@ -330,10 +436,13 @@ class DefaultHealthDataAggregationEngine(
         label: String,
         unit: String?,
         aggregated: List<HealthDataModel.MetricPoint>,
-        band: Pair<List<HealthDataModel.MetricPoint>, List<HealthDataModel.MetricPoint>>?,
+        band: Band?,
         peakValue: Double,
         minValue: Double,
-        settings: MetricChartSettings
+        averageValue: Double,
+        settings: MetricChartSettings,
+        selection: RecordSelection,
+        fromDailyTotals: Boolean = false
     ): HealthDataModel.MetricSeries {
         fun applySmoothing(points: List<HealthDataModel.MetricPoint>): List<HealthDataModel.MetricPoint> =
             when (settings.smoothing) {
@@ -346,25 +455,46 @@ class DefaultHealthDataAggregationEngine(
             points = applySmoothing(aggregated),
             peakValueInWindow = peakValue,
             minValueInWindow = minValue,
+            averageInWindow = averageValue,
             showMaxLabel = settings.showMaxLabel,
             showMinLabel = settings.showMinLabel,
             yAxisMode = settings.yAxisMode,
-            bandMin = band?.first?.let(::applySmoothing),
-            bandMax = band?.second?.let(::applySmoothing)
+            bandMin = band?.min?.let(::applySmoothing),
+            bandMax = band?.max?.let(::applySmoothing),
+            // A smoothed edge averages neighbouring buckets, so no reading has its value; a day
+            // bucket of daily totals holds one value, the day itself.
+            bandTimes = band?.times?.takeIf {
+                settings.smoothing == com.monkopedia.healthdisconnect.model.SmoothingMode.OFF &&
+                    !(fromDailyTotals && settings.bucketSize == BucketSize.DAY)
+            },
+            bandTimesAreDays = fromDailyTotals,
+            bucketSize = settings.bucketSize,
+            aggregation = settings.aggregation,
+            selection = selection
         )
     }
 
-    private data class BucketAccumulator(
-        var sum: Double = 0.0,
-        var count: Int = 0,
-        var min: Double = Double.POSITIVE_INFINITY,
-        var max: Double = Double.NEGATIVE_INFINITY
-    ) {
-        fun add(value: Double) {
+    private class BucketAccumulator {
+        var sum = 0.0
+        var count = 0
+        var min = Double.POSITIVE_INFINITY
+        var max = Double.NEGATIVE_INFINITY
+
+        /** When [min] and [max] were read; the earliest such reading on a tie. */
+        var minAt: Instant = Instant.MAX
+        var maxAt: Instant = Instant.MAX
+
+        fun add(value: Double, at: Instant) {
             sum += value
             count += 1
-            min = kotlin.math.min(min, value)
-            max = kotlin.math.max(max, value)
+            if (value < min || (value == min && at < minAt)) {
+                min = value
+                minAt = at
+            }
+            if (value > max || (value == max && at < maxAt)) {
+                max = value
+                maxAt = at
+            }
         }
 
         fun aggregated(mode: AggregationMode): Double {
@@ -380,6 +510,7 @@ class DefaultHealthDataAggregationEngine(
     }
 
     private data class StreamingMetricState(
+        val selection: RecordSelection,
         val recordClass: KClass<out Record>,
         val label: String,
         val metricSettings: MetricChartSettings,
@@ -387,10 +518,18 @@ class DefaultHealthDataAggregationEngine(
         var unit: String? = null,
         var peakValue: Double? = null,
         var minValue: Double? = null,
-        val buckets: TreeMap<Instant, BucketAccumulator> = TreeMap()
+        val buckets: TreeMap<Instant, BucketAccumulator> = TreeMap(),
+        /** Every reading folded, for the window's reading-weighted average. */
+        var readingSum: Double = 0.0,
+        var readingCount: Int = 0,
+        /** Served from Health Connect's daily totals: each value is a whole day, not a reading. */
+        var fromDailyTotals: Boolean = false,
+        /** Finished reading (or skipped): no more data can arrive, so an empty series stays empty. */
+        var read: Boolean = false
     )
 
     private data class AggregationMetricSelection(
+        val selection: RecordSelection,
         val recordClass: KClass<out Record>,
         val label: String,
         val metricKey: String?,

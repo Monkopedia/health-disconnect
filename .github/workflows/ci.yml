@@ -27,13 +27,12 @@ jobs:
           ref: ${{ github.head_ref }}
           persist-credentials: true
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: gradle
-
-      - uses: android-actions/setup-android@v3
+      # Wrapper-JAR validation (#80), JDK 21, the wrapper/dists purge that keeps
+      # distributionSha256Sum from being decorative, and the Android SDK. Extracted to a composite
+      # action when release.yml gained a verification job (#68) so the release path and CI cannot
+      # drift apart, and so the purge's distributionBase/distributionPath assertion exists exactly
+      # once. The reasoning that used to live here is now in that action.
+      - uses: ./.github/actions/gradle-setup
 
       - name: Run unit tests
         run: ./gradlew testProdDebugUnitTest
@@ -44,8 +43,12 @@ jobs:
       # flavor used for on-device rendering verification, whose DemoDataSeeder calls
       # encodeDataViewEntity and would otherwise rot silently until someone needed it. See #65.
       #
-      # Deliberately a compile-only check and NOT ./gradlew allTests: whether CI should run the
-      # full gate (lint, androidTest compile) is a separate, larger decision tracked in #68.
+      # Deliberately a compile-only check and NOT ./gradlew allTests. As of #68 the full gate
+      # (lint, androidTest compile, the whole screenshot record set) runs on the RELEASE path,
+      # where a slow job costs nothing and an unverified artifact costs a lot. Whether CI should
+      # also pay for it on every PR is a separate call and has not been made — so a lint
+      # regression still reaches main green and is caught at the tag. Say so rather than let the
+      # release gate read as blanket coverage.
       - name: Compile demo flavor
         run: ./gradlew :app:compileDemoDebugSources
 
