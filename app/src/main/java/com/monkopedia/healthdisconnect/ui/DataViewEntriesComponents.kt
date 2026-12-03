@@ -206,11 +206,22 @@ fun EntriesRouteScreen(
                 measurementExtractor = measurementExtractor
             )
         },
+        detailsTextForRecord = { record ->
+            recordDetailsTextForView(
+                view = view!!,
+                record = record,
+                measurementExtractor = measurementExtractor
+            )
+        },
         onEntrySelected = { selectedEntryForDetails = it }
     )
 
     selectedEntryForDetails?.let { record ->
-        val details = recordDetailsText(record)
+        val details = recordDetailsTextForView(
+            view = view!!,
+            record = record,
+            measurementExtractor = measurementExtractor
+        )
         LaunchedEffect(record) {
             if (Log.isLoggable(ENTRY_DETAILS_LOG_TAG, Log.DEBUG)) {
                 Log.d(ENTRY_DETAILS_LOG_TAG, details)
@@ -321,6 +332,7 @@ private fun EntriesScreen(
     onShareRequested: (() -> Unit)?,
     isExporting: Boolean,
     valuePreviewForRecord: (Record) -> String?,
+    detailsTextForRecord: (Record) -> String,
     onEntrySelected: (Record) -> Unit
 ) {
     val clipboard = LocalClipboard.current
@@ -429,7 +441,7 @@ private fun EntriesScreen(
                             .clickable {
                                 scope.launch {
                                     clipboard.setClipEntry(
-                                        ClipData.newPlainText(null, recordDetailsText(record))
+                                        ClipData.newPlainText(null, detailsTextForRecord(record))
                                             .toClipEntry()
                                     )
                                     snackbarHostState.showSnackbar(message = copiedMessage)
@@ -530,6 +542,22 @@ internal fun formatRecordValuePreview(
     } else {
         recordPrimaryValueLabel(record)
     }
+}
+
+/** Entry Details / clipboard text in the same units as [formatRecordValuePreview]. */
+internal fun recordDetailsTextForView(
+    view: DataView,
+    record: Record,
+    measurementExtractor: HealthRecordMeasurementExtractor
+): String {
+    val selection = matchingSelectionForRecord(view, record)
+    val unitPreference = selection?.metricSettings?.unitPreference ?: view.chartSettings.unitPreference
+    return recordDetailsText(
+        record = record,
+        unitPreference = unitPreference,
+        measurementExtractor = measurementExtractor,
+        metricKey = selection?.metricKey
+    )
 }
 
 private fun matchingSelectionForRecord(view: DataView, record: Record): RecordSelection? {
