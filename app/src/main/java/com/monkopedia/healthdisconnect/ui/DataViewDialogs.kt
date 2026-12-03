@@ -6,14 +6,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -23,9 +27,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +39,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.monkopedia.healthdisconnect.EntriesExportMode
@@ -41,10 +49,13 @@ import com.monkopedia.healthdisconnect.GraphShareTheme
 import com.monkopedia.healthdisconnect.HealthDataModel
 import com.monkopedia.healthdisconnect.R
 import com.monkopedia.healthdisconnect.chartSeriesColors
+import com.monkopedia.healthdisconnect.includeRawSamplesFlow
 import com.monkopedia.healthdisconnect.graphShareContentHeight
 import com.monkopedia.healthdisconnect.model.ChartSettings
 import com.monkopedia.healthdisconnect.renderGraphBitmap
+import com.monkopedia.healthdisconnect.setIncludeRawSamples
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -254,11 +265,23 @@ internal fun GraphShareActionsBottomSheet(
     }
 }
 
+/**
+ * Chooses aggregated or raw CSV export. The include-samples checkbox applies to the raw export and
+ * is remembered app-wide; the export reads the stored choice when it runs.
+ */
 @Composable
-internal fun GraphEntriesExportModeDialog(
+internal fun EntriesExportModeDialog(
+    testTagPrefix: String,
     onDismiss: () -> Unit,
     onExportModeSelected: (EntriesExportMode) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val includeSamples by remember(context) { context.includeRawSamplesFlow() }
+        .collectAsState(initial = false)
+    fun setIncludeSamples(include: Boolean) {
+        scope.launch { context.setIncludeRawSamples(include) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.data_view_export_title)) },
@@ -270,7 +293,7 @@ internal fun GraphEntriesExportModeDialog(
                     onClick = { onExportModeSelected(EntriesExportMode.AGGREGATED) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("graph_entries_export_aggregated")
+                        .testTag("${testTagPrefix}_aggregated")
                 ) {
                     Text(stringResource(R.string.data_view_export_aggregated))
                 }
@@ -279,9 +302,28 @@ internal fun GraphEntriesExportModeDialog(
                     onClick = { onExportModeSelected(EntriesExportMode.RAW) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("graph_entries_export_raw")
+                        .testTag("${testTagPrefix}_raw")
                 ) {
                     Text(stringResource(R.string.data_view_export_raw))
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = includeSamples,
+                            role = Role.Checkbox,
+                            onValueChange = ::setIncludeSamples
+                        )
+                        .testTag("${testTagPrefix}_include_samples"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = includeSamples, onCheckedChange = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(R.string.data_view_export_include_samples),
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         },

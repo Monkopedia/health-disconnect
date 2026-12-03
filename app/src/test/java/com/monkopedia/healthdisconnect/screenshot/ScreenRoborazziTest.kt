@@ -57,6 +57,11 @@ import com.monkopedia.healthdisconnect.ui.ChartRangeScreen
 import com.monkopedia.healthdisconnect.ui.CreateViewView
 import com.monkopedia.healthdisconnect.ui.DataViewView
 import com.monkopedia.healthdisconnect.ui.EntriesRouteScreen
+import com.monkopedia.healthdisconnect.ui.EntriesExportModeDialog
+import com.monkopedia.healthdisconnect.entriesExportDataStore
+import androidx.datastore.preferences.core.edit
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import com.monkopedia.healthdisconnect.ui.HealthDisconnectIntro
 import com.monkopedia.healthdisconnect.ui.LoadingScreen
 import com.monkopedia.healthdisconnect.ui.MetricOverTimeChart
@@ -512,6 +517,20 @@ abstract class BaseScreenRoborazziTest {
             onNodeWithTag("entries_item_row_${records.lastIndex}").assertIsDisplayed()
         }
         captureScreen("entries_route_populated", content = screen)
+    }
+
+    /** The entries export dialog: the raw export's include-samples checkbox (#129), off by default. */
+    @Test
+    fun entriesExportDialogScreen() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        runBlocking { app.entriesExportDataStore.edit { it.clear() } }
+        captureScreen("entries_export_dialog") {
+            EntriesExportModeDialog(
+                testTagPrefix = "entries_export",
+                onDismiss = {},
+                onExportModeSelected = {}
+            )
+        }
     }
 
     @Test

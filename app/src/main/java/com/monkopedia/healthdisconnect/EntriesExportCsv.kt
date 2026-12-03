@@ -35,6 +35,8 @@ import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.WheelchairPushesRecord
 import androidx.health.connect.client.records.metadata.Device
+import androidx.health.connect.client.units.Power
+import androidx.health.connect.client.units.Velocity
 import com.monkopedia.healthdisconnect.model.DataView
 import com.monkopedia.healthdisconnect.model.RecordSelection
 
@@ -144,9 +146,13 @@ fun buildAggregatedEntriesCsv(
     return rows.toCsvText()
 }
 
-fun buildRawEntriesCsv(records: List<Record>): String {
+/**
+ * [includeSamples] adds the `Samples` column (every sample of a speed, power or cadence record).
+ * It is opt-in because a long workout's cell overflows common spreadsheet apps' cell limits.
+ */
+fun buildRawEntriesCsv(records: List<Record>, includeSamples: Boolean = false): String {
     val rowMaps = records.map { record ->
-        val values = exportGetterValues(record)
+        val values = exportGetterValues(record, includeSamples)
         ExportRow(
             record = record,
             timestamp = recordTimestampIso(record),
@@ -155,10 +161,12 @@ fun buildRawEntriesCsv(records: List<Record>): String {
             values = values
         )
     }
+    // Columns that predate #129 keep their sorted order; newer ones follow them, also sorted, so a
+    // parser written against an older export still finds its columns where it expects them.
     val dynamicHeaders = rowMaps
         .flatMap { it.values.keys }
         .distinct()
-        .sorted()
+        .sortedWith(compareBy<String> { it !in PRE_129_RAW_COLUMNS }.thenBy { it })
     // Only surface a provenance column when it actually distinguishes rows; a single
     // static source (or none) adds noise without information.
     val includeDataOrigin = rowMaps.map { it.dataOrigin }.distinct().size > 1
@@ -185,6 +193,19 @@ fun buildRawEntriesCsv(records: List<Record>): String {
     }
     return rows.toCsvText()
 }
+
+/**
+ * The value columns the raw export could emit before #129. Frozen: never add to it. Any column not
+ * listed here is appended after these in the header, so existing column positions never move.
+ */
+private val PRE_129_RAW_COLUMNS = setOf(
+    "AvgBpm", "BasalMetabolicRate", "BeatsPerMinute", "BodyPosition", "Count", "Diastolic",
+    "DietaryFiber", "Distance", "Elevation", "EndTime", "Energy", "ExerciseType", "Floors",
+    "HeartRateVariabilityMillis", "Height", "Level", "Mass", "MealType", "MeasurementLocation",
+    "Name", "Percentage", "Protein", "Rate", "RelationToMeal", "SamplesCount", "SpecimenSource",
+    "StagesCount", "StartTime", "Sugar", "Systolic", "Temperature", "TotalCarbohydrate",
+    "TotalFat", "Volume", "Vo2MillilitersPerMinuteKilogram", "Weight"
+)
 
 private data class ExportRow(
     val record: Record,
@@ -238,7 +259,7 @@ private fun metricSettingsForExport(
     )
 }
 
-private fun exportGetterValues(record: Record): Map<String, String> {
+private fun exportGetterValues(record: Record, includeSamples: Boolean): Map<String, String> {
     return when (record) {
         is WeightRecord -> mapOf("Weight" to record.weight.toString())
         is StepsRecord -> mapOf("Count" to record.count.toString())
@@ -250,11 +271,10 @@ private fun exportGetterValues(record: Record): Map<String, String> {
         is SleepSessionRecord -> mapOf("StartTime" to record.startTime.toString(), "EndTime" to record.endTime.toString(), "StagesCount" to record.stages.size.toString())
         is NutritionRecord -> buildMap {
             record.energy?.let { put("Energy", it.toString()) }
-            record.protein?.let { put("Protein", it.toString()) }
-            record.totalCarbohydrate?.let { put("TotalCarbohydrate", it.toString()) }
-            record.totalFat?.let { put("TotalFat", it.toString()) }
-            record.sugar?.let { put("Sugar", it.toString()) }
-            record.dietaryFiber?.let { put("DietaryFiber", it.toString()) }
+            record.energyFromFat?.let { put("EnergyFromFat", it.toString()) }
+            NUTRITION_NUTRIENTS.forEach { nutrient ->
+                nutrient.select(record)?.let { put(nutrient.sourceField, it.toString()) }
+            }
             record.name?.let { put("Name", it) }
         }
         is HeartRateRecord -> mapOf("SamplesCount" to record.samples.size.toString(), "AvgBpm" to if (record.samples.isEmpty()) "" else record.samples.map { it.beatsPerMinute.toDouble() }.average().toString())
@@ -276,12 +296,44 @@ private fun exportGetterValues(record: Record): Map<String, String> {
         is ElevationGainedRecord -> mapOf("Elevation" to record.elevation.toString())
         is ExerciseSessionRecord -> mapOf("ExerciseType" to record.exerciseType.toString())
         is WheelchairPushesRecord -> mapOf("Count" to record.count.toString())
-        is SpeedRecord -> mapOf("SamplesCount" to record.samples.size.toString())
-        is PowerRecord -> mapOf("SamplesCount" to record.samples.size.toString())
-        is StepsCadenceRecord -> mapOf("SamplesCount" to record.samples.size.toString())
-        is CyclingPedalingCadenceRecord -> mapOf("SamplesCount" to record.samples.size.toString())
+        is SpeedRecord -> sampleSeriesValues(
+            record.samples.map { it.time to it.speed.inMetersPerSecond },
+            "AvgSpeed",
+            includeSamples
+        ) { Velocity.metersPerSecond(it) }
+        is PowerRecord -> sampleSeriesValues(
+            record.samples.map { it.time to it.power.inWatts },
+            "AvgPower",
+            includeSamples
+        ) { Power.watts(it) }
+        is StepsCadenceRecord ->
+            sampleSeriesValues(record.samples.map { it.time to it.rate }, "AvgRate", includeSamples)
+        is CyclingPedalingCadenceRecord -> sampleSeriesValues(
+            record.samples.map { it.time to it.revolutionsPerMinute },
+            "AvgRevolutionsPerMinute",
+            includeSamples
+        )
         is MenstruationPeriodRecord -> mapOf("StartTime" to record.startTime.toString(), "EndTime" to record.endTime.toString())
         else -> emptyMap()
+    }
+}
+
+/**
+ * Columns for a sample-series record: the sample count, the average the chart plots and, when
+ * [includeSamples], every sample as `time=value`, `;`-separated, in record order. [samples] are
+ * already in one unit and [format] renders the average and every sample in it, so a record whose
+ * samples were written in mixed units still exports one unit throughout.
+ */
+private fun sampleSeriesValues(
+    samples: List<Pair<java.time.Instant, Double>>,
+    averageColumn: String,
+    includeSamples: Boolean,
+    format: (Double) -> Any = { it }
+): Map<String, String> = buildMap {
+    put("SamplesCount", samples.size.toString())
+    put(averageColumn, if (samples.isEmpty()) "" else format(samples.map { it.second }.average()).toString())
+    if (includeSamples) {
+        put("Samples", samples.joinToString(";") { (time, value) -> "$time=${format(value)}" })
     }
 }
 
