@@ -17,7 +17,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,7 +31,7 @@ class PermissionsViewModelTest {
     }
 
     @Test
-    fun `needsPermissions honors ignore flag`() = runBlocking {
+    fun `permissionGrant honors ignore flag`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionController = mockk<PermissionController>(relaxed = true)
         val client = mockk<HealthConnectClient>(relaxed = true)
@@ -48,10 +47,13 @@ class PermissionsViewModelTest {
             context = app,
             healthConnectClient = client
         )
-        assertEquals(true, permissionsViewModel.needsPermissions.first())
+        assertEquals(PermissionGrant.Needed, permissionsViewModel.permissionGrant.first())
 
         permissionsViewModel.ignorePermissions()
-        assertFalse(withTimeout(2_000) { permissionsViewModel.needsPermissions.first { !it } })
+        assertEquals(
+            PermissionGrant.Granted,
+            withTimeout(2_000) { permissionsViewModel.permissionGrant.first { it == PermissionGrant.Granted } }
+        )
     }
 
     @Test

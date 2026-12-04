@@ -113,9 +113,8 @@ class StartupMetricsRefreshTest {
     fun permissionsGatedRoot_survivesAFailingRecordType() {
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_AVAILABLE
-        // The real-world initial state: the granted-permissions IPC has not answered yet, so
-        // collectAsStateWithLifecycle is still serving `false` and the permitted UI is composed.
-        every { permissionsViewModel.needsPermissions } returns flowOf(false)
+        // Granted (or ignored) permissions that still leave one record type unreadable.
+        every { permissionsViewModel.permissionGrant } returns flowOf(PermissionGrant.Granted)
 
         var escaped: Throwable? = null
         try {

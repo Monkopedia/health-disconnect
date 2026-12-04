@@ -67,6 +67,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 
+enum class PermissionGrant {
+    /** The grant check has not answered yet. */
+    Unknown,
+
+    /** Permissions are missing and the user has not chosen to ignore them. */
+    Needed,
+
+    /** Permissions are granted, or the user chose to continue without them. */
+    Granted
+}
+
 class PermissionsViewModel(
     context: Application,
     val healthConnectClient: HealthConnectClient?
@@ -130,16 +141,21 @@ class PermissionsViewModel(
         } else {
             flowOf(emptySet())
         }
-    val needsPermissions: Flow<Boolean>
+    /**
+     * Whether the UI may proceed past the permission request. Never emits [PermissionGrant.Unknown]:
+     * that is the state before the first emission, which collectors supply as their initial value
+     * while the grant check is still in flight (issue #94).
+     */
+    val permissionGrant: Flow<PermissionGrant>
         get() = if (availabilityStatus == HealthConnectClient.SDK_AVAILABLE) {
             combine(
                 grantedPermissions.map { granted -> granted.containsAll(PERMISSIONS) },
                 ignoredPermissions
             ) { grantedPermissions, ignoredPermissions ->
-                !grantedPermissions && !ignoredPermissions
+                if (grantedPermissions || ignoredPermissions) PermissionGrant.Granted else PermissionGrant.Needed
             }
         } else {
-            flowOf(false)
+            flowOf(PermissionGrant.Granted)
         }
 
     fun ignorePermissions() {

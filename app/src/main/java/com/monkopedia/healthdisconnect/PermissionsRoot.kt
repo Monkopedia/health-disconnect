@@ -3,11 +3,13 @@ package com.monkopedia.healthdisconnect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -15,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -32,6 +35,7 @@ import com.monkopedia.healthdisconnect.ui.theme.Typography
 import org.koin.androidx.compose.koinViewModel
 
 internal const val PERMISSIONS_TAG = "HealthDisconnectPermissions"
+internal const val CHECKING_PERMISSIONS_TAG = "checking_permissions"
 
 @Composable
 fun PermissionsRoot(
@@ -51,7 +55,8 @@ internal fun PermissionsGatedRoot(
     healthDataModel: HealthDataModel = koinViewModel()
 ) {
     val availabilityStatus = permissionsViewModel.availabilityStatus
-    val needsPermissions by permissionsViewModel.needsPermissions.collectAsStateWithLifecycle(false)
+    val permissionGrant by permissionsViewModel.permissionGrant
+        .collectAsStateWithLifecycle(PermissionGrant.Unknown)
     val permissionsRequest = rememberLauncherForActivityResult(
         contract = permissionsViewModel.requestPermissionActivityContract
     ) {
@@ -66,18 +71,38 @@ internal fun PermissionsGatedRoot(
         UpdateRequired(updateUnavailable = updateUnavailable) {
             permissionsViewModel.launchUpdate()
         }
-    } else if (needsPermissions) {
-        RequestPermissions(onIgnore = { permissionsViewModel.ignorePermissions() }) {
-            Log.d(PERMISSIONS_TAG, "request_permissions_start")
-            permissionsRequest.launch(PermissionsViewModel.PERMISSIONS)
-        }
     } else {
-        LaunchedEffect(Unit) {
-            // refreshMetricsWithData() logs and returns on failure rather than throwing; an
-            // exception escaping this LaunchedEffect kills the process (issue #89).
-            healthDataModel.refreshMetricsWithData()
+        when (permissionGrant) {
+            // Neither the permitted UI nor its reads may start before the grant check answers (#94).
+            PermissionGrant.Unknown -> CheckingPermissions()
+            PermissionGrant.Needed ->
+                RequestPermissions(onIgnore = { permissionsViewModel.ignorePermissions() }) {
+                    Log.d(PERMISSIONS_TAG, "request_permissions_start")
+                    permissionsRequest.launch(PermissionsViewModel.PERMISSIONS)
+                }
+            PermissionGrant.Granted -> {
+                LaunchedEffect(Unit) {
+                    // refreshMetricsWithData() logs and returns on failure rather than throwing; an
+                    // exception escaping this LaunchedEffect kills the process (issue #89).
+                    healthDataModel.refreshMetricsWithData()
+                }
+                permittedContent()
+            }
         }
-        permittedContent()
+    }
+}
+
+@Composable
+internal fun CheckingPermissions() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .safeDrawingPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.testTag(CHECKING_PERMISSIONS_TAG)
+        )
     }
 }
 
