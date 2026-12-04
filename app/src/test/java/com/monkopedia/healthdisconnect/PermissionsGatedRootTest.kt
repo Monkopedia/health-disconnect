@@ -15,7 +15,7 @@ import com.monkopedia.healthdisconnect.ui.theme.HealthDisconnectTheme
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -32,7 +32,7 @@ class PermissionsGatedRootTest {
     val composeRule = createComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<Application>()
-    private val permissionGrant = MutableSharedFlow<PermissionGrant>(replay = 1)
+    private val permissionGrant = MutableStateFlow(PermissionGrant.Unknown)
     private val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true).also {
         every { it.availabilityStatus } returns HealthConnectClient.SDK_AVAILABLE
         every { it.permissionGrant } returns permissionGrant
@@ -52,7 +52,7 @@ class PermissionsGatedRootTest {
     @Test
     fun neededGrant_showsTheRequestWithoutEverStartingTheReads() {
         render()
-        permissionGrant.tryEmit(PermissionGrant.Needed)
+        permissionGrant.value = PermissionGrant.Needed
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(app.getString(R.string.permissions_grant)).assertIsDisplayed()
@@ -64,7 +64,7 @@ class PermissionsGatedRootTest {
     @Test
     fun grantedGrant_showsThePermittedUiAndStartsTheReads() {
         render()
-        permissionGrant.tryEmit(PermissionGrant.Granted)
+        permissionGrant.value = PermissionGrant.Granted
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(PERMITTED_TEXT).assertIsDisplayed()

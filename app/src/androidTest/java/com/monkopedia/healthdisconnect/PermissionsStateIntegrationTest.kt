@@ -14,7 +14,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onAllNodesWithText
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,7 +35,7 @@ class PermissionsStateIntegrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_UNAVAILABLE
-        every { permissionsViewModel.permissionGrant } returns flowOf(PermissionGrant.Granted)
+        every { permissionsViewModel.permissionGrant } returns MutableStateFlow(PermissionGrant.Granted)
 
         renderPermissionsRoot(permissionsViewModel)
 
@@ -49,7 +48,7 @@ class PermissionsStateIntegrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED
-        every { permissionsViewModel.permissionGrant } returns flowOf(PermissionGrant.Granted)
+        every { permissionsViewModel.permissionGrant } returns MutableStateFlow(PermissionGrant.Granted)
         every { permissionsViewModel.launchUpdate() } just Runs
 
         renderPermissionsRoot(permissionsViewModel)

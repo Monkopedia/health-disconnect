@@ -55,8 +55,7 @@ internal fun PermissionsGatedRoot(
     healthDataModel: HealthDataModel = koinViewModel()
 ) {
     val availabilityStatus = permissionsViewModel.availabilityStatus
-    val permissionGrant by permissionsViewModel.permissionGrant
-        .collectAsStateWithLifecycle(PermissionGrant.Unknown)
+    val permissionGrant by permissionsViewModel.permissionGrant.collectAsStateWithLifecycle()
     val permissionsRequest = rememberLauncherForActivityResult(
         contract = permissionsViewModel.requestPermissionActivityContract
     ) {

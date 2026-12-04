@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
@@ -31,6 +32,7 @@ import com.monkopedia.healthdisconnect.DefaultHealthRecordMeasurementExtractor
 import com.monkopedia.healthdisconnect.HealthDataModel
 import com.monkopedia.healthdisconnect.LazyNavigation
 import com.monkopedia.healthdisconnect.LazyNavigationModel
+import com.monkopedia.healthdisconnect.CheckingPermissions
 import com.monkopedia.healthdisconnect.NoSdkAvailable
 import com.monkopedia.healthdisconnect.PermissionsRationaleScreen
 import com.monkopedia.healthdisconnect.PermissionsViewModel
@@ -145,6 +147,22 @@ abstract class BaseScreenRoborazziTest {
     fun requestPermissionsScreen() {
         captureScreen("permissions_request") {
             RequestPermissions()
+        }
+    }
+
+    /**
+     * The checking state shown until the grant check answers (#94). The indicator is an endless
+     * animation, so the clock is held still and advanced a fixed 500 ms, far enough for the arc to
+     * read as a spinner: the capture is the same frame every run.
+     */
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun checkingPermissionsScreen() {
+        runComposeUiTest {
+            mainClock.autoAdvance = false
+            setContent { ScreenFrame { CheckingPermissions() } }
+            mainClock.advanceTimeBy(500)
+            onRoot().captureRoboImage("src/test/screenshots/permissions_checking_$sizeBucket.png")
         }
     }
 

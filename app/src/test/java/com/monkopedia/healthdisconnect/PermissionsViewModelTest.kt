@@ -1,8 +1,10 @@
 package com.monkopedia.healthdisconnect
 
 import android.app.Application
+import android.os.Looper
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
 import io.mockk.every
@@ -12,7 +14,7 @@ import io.mockk.unmockkObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -21,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -31,7 +34,7 @@ class PermissionsViewModelTest {
     }
 
     @Test
-    fun `permissionGrant honors ignore flag`() = runBlocking {
+    fun `permissionGrant honors ignore flag`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionController = mockk<PermissionController>(relaxed = true)
         val client = mockk<HealthConnectClient>(relaxed = true)
@@ -47,13 +50,22 @@ class PermissionsViewModelTest {
             context = app,
             healthConnectClient = client
         )
-        assertEquals(PermissionGrant.Needed, permissionsViewModel.permissionGrant.first())
+        // permissionGrant is shared on viewModelScope (the main looper), so subscribe there and
+        // drive the looper rather than blocking it.
+        val subscriber = permissionsViewModel.permissionGrant.launchIn(permissionsViewModel.viewModelScope)
+        assertEquals(PermissionGrant.Needed, awaitGrant(permissionsViewModel, PermissionGrant.Needed))
 
         permissionsViewModel.ignorePermissions()
-        assertEquals(
-            PermissionGrant.Granted,
-            withTimeout(2_000) { permissionsViewModel.permissionGrant.first { it == PermissionGrant.Granted } }
-        )
+        assertEquals(PermissionGrant.Granted, awaitGrant(permissionsViewModel, PermissionGrant.Granted))
+        subscriber.cancel()
+    }
+
+    private fun awaitGrant(viewModel: PermissionsViewModel, expected: PermissionGrant): PermissionGrant {
+        repeat(100) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (viewModel.permissionGrant.value == expected) return expected
+        }
+        return viewModel.permissionGrant.value
     }
 
     @Test

@@ -16,7 +16,7 @@ import io.mockk.mockk
 import java.time.Instant
 import kotlin.reflect.KClass
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -114,7 +114,7 @@ class StartupMetricsRefreshTest {
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_AVAILABLE
         // Granted (or ignored) permissions that still leave one record type unreadable.
-        every { permissionsViewModel.permissionGrant } returns flowOf(PermissionGrant.Granted)
+        every { permissionsViewModel.permissionGrant } returns MutableStateFlow(PermissionGrant.Granted)
 
         var escaped: Throwable? = null
         try {
