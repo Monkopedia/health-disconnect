@@ -173,6 +173,20 @@ class PermissionsViewModel(
         ignoredPermissions.value = true
     }
 
+    /**
+     * Re-checks the grant now, keeping the last answer until the check returns. Called each time
+     * the screen resumes, since the user may have changed the grant in Health Connect's settings
+     * while the upstream stayed subscribed (under [STOP_TIMEOUT] away), which would otherwise hold
+     * the old answer until the next [CHECK_RATE] poll. Skipped while no answer exists yet, since
+     * the upstream's first check is still running then.
+     */
+    fun recheck() {
+        if (permissionGrant.value == PermissionGrant.Unknown) return
+        viewModelScope.launch {
+            checkTrigger.emit(Unit)
+        }
+    }
+
     fun onResult(granted: Set<String>) {
         viewModelScope.launch {
             checkTrigger.emit(Unit)

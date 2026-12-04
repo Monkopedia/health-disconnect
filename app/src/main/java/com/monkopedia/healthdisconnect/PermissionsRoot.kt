@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.monkopedia.healthdisconnect.R
 import com.monkopedia.healthdisconnect.ui.theme.LightGreen
@@ -56,6 +57,11 @@ internal fun PermissionsGatedRoot(
 ) {
     val availabilityStatus = permissionsViewModel.availabilityStatus
     val permissionGrant by permissionsViewModel.permissionGrant.collectAsStateWithLifecycle()
+    // The grant may have changed in Health Connect's settings while the screen was away (#94).
+    LifecycleResumeEffect(permissionsViewModel) {
+        permissionsViewModel.recheck()
+        onPauseOrDispose {}
+    }
     val permissionsRequest = rememberLauncherForActivityResult(
         contract = permissionsViewModel.requestPermissionActivityContract
     ) {
