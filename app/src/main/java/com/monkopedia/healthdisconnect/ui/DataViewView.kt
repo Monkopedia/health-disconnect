@@ -344,12 +344,17 @@ fun DataViewView(
                     EntriesExportMode.AGGREGATED -> {
                         val exported = healthDataModel.loadAggregatedSeriesForExport(currentView)
                         entriesExportIssues = exported.issues.takeUnless { it.isComplete }
-                        buildAggregatedEntriesCsv(currentView, exported.series, exported.issues.truncatedSince)
+                        buildAggregatedEntriesCsv(currentView, exported.series, exported.issues)
                     }
 
                     EntriesExportMode.RAW -> {
-                        val records = healthDataModel.loadRawDataForExport(currentView)
-                        buildRawEntriesCsv(records, context.includeRawSamplesFlow().first())
+                        val exported = healthDataModel.loadRawDataForExport(currentView)
+                        entriesExportIssues = exported.issues.takeUnless { it.isComplete }
+                        buildRawEntriesCsv(
+                            exported.records,
+                            context.includeRawSamplesFlow().first(),
+                            exported.issues
+                        )
                     }
                 }
                 val file = withContext(Dispatchers.IO) {

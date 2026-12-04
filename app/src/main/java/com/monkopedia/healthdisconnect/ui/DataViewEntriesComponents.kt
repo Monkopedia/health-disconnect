@@ -272,12 +272,17 @@ fun EntriesRouteScreen(
                             EntriesExportMode.AGGREGATED -> {
                                 val exported = healthDataModel.loadAggregatedSeriesForExport(currentView)
                                 exportIssues = exported.issues.takeUnless { it.isComplete }
-                                buildAggregatedEntriesCsv(currentView, exported.series, exported.issues.truncatedSince)
+                                buildAggregatedEntriesCsv(currentView, exported.series, exported.issues)
                             }
 
                             EntriesExportMode.RAW -> {
-                                val records = healthDataModel.loadRawDataForExport(currentView)
-                                buildRawEntriesCsv(records, context.includeRawSamplesFlow().first())
+                                val exported = healthDataModel.loadRawDataForExport(currentView)
+                                exportIssues = exported.issues.takeUnless { it.isComplete }
+                                buildRawEntriesCsv(
+                                    exported.records,
+                                    context.includeRawSamplesFlow().first(),
+                                    exported.issues
+                                )
                             }
                         }
                         val file = withContext(Dispatchers.IO) {
@@ -584,8 +589,8 @@ private fun EntriesLoadIssueNotices(issues: HealthDataModel.ChartLoadIssues) {
 }
 
 /**
- * Tells the user an aggregated export is missing data — a series cut short by the raw-record cap,
- * or a failed read — instead of letting it silently start later than their time window (#112).
+ * Tells the user an export is missing data — cut short by a raw-record cap, or a failed read —
+ * instead of letting it silently start later than their time window (#112, #114).
  */
 @Composable
 internal fun ExportIncompleteDialog(issues: HealthDataModel.ChartLoadIssues, onDismiss: () -> Unit) {

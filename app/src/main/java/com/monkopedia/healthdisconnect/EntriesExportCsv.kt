@@ -46,16 +46,15 @@ enum class EntriesExportMode {
 }
 
 /**
- * [dataSince] is the start of the data the series hold when they were cut short of the view's time
- * window (see [HealthDataModel.ChartLoadIssues.truncatedSince]); it fills the trailing `data_since`
- * column of every row, which is blank for a complete export.
+ * [issues] fill the trailing [EXPORT_ISSUE_COLUMNS] of every row, which are blank for a complete
+ * export.
  */
 fun buildAggregatedEntriesCsv(
     view: DataView,
     seriesList: List<HealthDataModel.MetricSeries>,
-    dataSince: java.time.Instant? = null
+    issues: HealthDataModel.ChartLoadIssues = HealthDataModel.ChartLoadIssues()
 ): String {
-    val dataSinceCell = dataSince?.toString().orEmpty()
+    val issueCells = issues.toCsvCells()
     val rows = mutableListOf<List<String>>()
     rows += listOf(
         "view_id",
@@ -77,9 +76,8 @@ fun buildAggregatedEntriesCsv(
         "y_axis_mode",
         "smoothing",
         "unit_preference",
-        "show_data_points",
-        "data_since"
-    )
+        "show_data_points"
+    ) + EXPORT_ISSUE_COLUMNS
 
     seriesList.forEachIndexed { index, series ->
         // Each series names its own selection: a metric with no data has no series, so pairing
@@ -107,9 +105,8 @@ fun buildAggregatedEntriesCsv(
                 settings.yAxisMode,
                 settings.smoothing,
                 settings.unitPreference,
-                view.chartSettings.showDataPoints.toString(),
-                dataSinceCell
-            )
+                view.chartSettings.showDataPoints.toString()
+            ) + issueCells
         } else {
             series.points.forEachIndexed { pointIndex, point ->
                 // Populated only for min/max/avg (the band edges align 1:1 with points); blank
@@ -136,9 +133,8 @@ fun buildAggregatedEntriesCsv(
                     settings.yAxisMode,
                     settings.smoothing,
                     settings.unitPreference,
-                    view.chartSettings.showDataPoints.toString(),
-                    dataSinceCell
-                )
+                    view.chartSettings.showDataPoints.toString()
+                ) + issueCells
             }
         }
     }
@@ -149,8 +145,14 @@ fun buildAggregatedEntriesCsv(
 /**
  * [includeSamples] adds the `Samples` column (every sample of a speed, power or cadence record).
  * It is opt-in because a long workout's cell overflows common spreadsheet apps' cell limits.
+ * [issues] fill the trailing [EXPORT_ISSUE_COLUMNS] of every row, which are blank for a complete
+ * export.
  */
-fun buildRawEntriesCsv(records: List<Record>, includeSamples: Boolean = false): String {
+fun buildRawEntriesCsv(
+    records: List<Record>,
+    includeSamples: Boolean = false,
+    issues: HealthDataModel.ChartLoadIssues = HealthDataModel.ChartLoadIssues()
+): String {
     val rowMaps = records.map { record ->
         val values = exportGetterValues(record, includeSamples)
         ExportRow(
@@ -176,7 +178,8 @@ fun buildRawEntriesCsv(records: List<Record>, includeSamples: Boolean = false): 
         if (includeDevice) add("device")
     }
     val header = listOf("record_type", "record_fqn", "timestamp") +
-        provenanceHeaders + dynamicHeaders
+        provenanceHeaders + dynamicHeaders + EXPORT_ISSUE_COLUMNS
+    val issueCells = issues.toCsvCells()
     val rows = mutableListOf<List<String>>()
     rows.add(header)
     rowMaps.forEach { row ->
@@ -189,10 +192,21 @@ fun buildRawEntriesCsv(records: List<Record>, includeSamples: Boolean = false): 
             dynamicHeaders.forEach { key ->
                 add(row.values[key].orEmpty())
             }
+            addAll(issueCells)
         })
     }
     return rows.toCsvText()
 }
+
+/**
+ * Why an export may hold less than the view's time window: `data_since`, the start of the data
+ * when a record cap cut it short ([HealthDataModel.ChartLoadIssues.truncatedSince]), and
+ * `read_failure`, the [HealthDataModel.ReadFailure] of a read that failed (issue #114).
+ */
+private val EXPORT_ISSUE_COLUMNS = listOf("data_since", "read_failure")
+
+private fun HealthDataModel.ChartLoadIssues.toCsvCells(): List<String> =
+    listOf(truncatedSince?.toString().orEmpty(), readFailure?.name.orEmpty())
 
 /**
  * The value columns the raw export could emit before #129. Frozen: never add to it. Any column not

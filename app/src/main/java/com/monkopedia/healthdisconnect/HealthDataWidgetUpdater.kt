@@ -261,9 +261,10 @@ object HealthDataWidgetUpdater {
                 return
             }
             is WidgetSeriesLoadResult.Failure -> {
+                // Log the kind of failure, never the throwable. See errorLabel in StorageJson.kt.
                 logWidgetFlowError(
-                    "HealthDataWidgetUpdater.updateWidget aggregationFailed appWidgetId=$appWidgetId viewId=${view.id}",
-                    seriesLoadResult.exception
+                    "HealthDataWidgetUpdater.updateWidget aggregationFailed appWidgetId=$appWidgetId " +
+                        "viewId=${view.id} (${seriesLoadResult.exception.errorLabel()})"
                 )
                 manager.updateAppWidget(
                     appWidgetId,
@@ -275,11 +276,9 @@ object HealthDataWidgetUpdater {
                         layoutProfile = layoutProfile
                     )
                 )
-                HealthDataWidgetScheduler.schedulePostUpdateRefresh(
-                    context = context,
-                    appWidgetIds = intArrayOf(appWidgetId),
-                    delayMillis = 90_000L
-                )
+                // No 90 s fast retry here: that is for re-granted permissions. A failed read (an
+                // exhausted Health Connect quota, say) waits for the periodic update, so the
+                // widget does not keep re-reading against the quota (issues #112, #114).
                 return
             }
         }

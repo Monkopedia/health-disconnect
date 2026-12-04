@@ -1,10 +1,21 @@
 package com.monkopedia.healthdisconnect
 
 import android.app.Application
+import android.app.job.JobScheduler
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.health.connect.HealthConnectException
 import android.util.TypedValue
 import androidx.test.core.app.ApplicationProvider
+import com.monkopedia.healthdisconnect.HealthDataModel.ReadFailure
+import com.monkopedia.healthdisconnect.model.DataView
+import com.monkopedia.healthdisconnect.model.RecordSelection
+import com.monkopedia.healthdisconnect.model.ViewType
+import io.mockk.every
+import io.mockk.mockk
 import java.time.LocalDate
 import kotlin.math.roundToInt
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -335,4 +346,54 @@ class HealthDataWidgetUpdaterTest {
         assertTrue(renderSize.heightPx <= (graphHeightPx * 1.1f).roundToInt())
     }
 
+    @Test
+    fun `a widget whose reads failed waits for the periodic update instead of retrying in 90 s`() = runBlocking {
+        val rateLimit = mockk<HealthConnectException> {
+            every { errorCode } returns HealthConnectException.ERROR_RATE_LIMIT_EXCEEDED
+        }
+        val readFailure = IllegalStateException(rateLimit)
+        assertEquals(ReadFailure.RATE_LIMITED, ReadFailure.of(readFailure))
+
+        updateWithSeriesResult(HealthDataWidgetUpdater.WidgetSeriesLoadResult.Failure(readFailure))
+
+        // Issues #112 and #114: a 90 s retry would re-read against an exhausted quota until it
+        // recovered, or forever on a failure that never clears.
+        assertEquals(emptyList<Long>(), pendingJobLatencies())
+    }
+
+    @Test
+    fun `a widget denied a read permission still retries in 90 s`() = runBlocking {
+        updateWithSeriesResult(
+            HealthDataWidgetUpdater.WidgetSeriesLoadResult.PermissionDenied(setOf("steps"))
+        )
+
+        // The fast retry exists so a widget recovers soon after permissions are re-granted.
+        assertEquals(listOf(90_000L), pendingJobLatencies())
+    }
+
+    private suspend fun updateWithSeriesResult(result: HealthDataWidgetUpdater.WidgetSeriesLoadResult) {
+        jobScheduler().cancelAll()
+        val view = DataView(
+            id = 7,
+            type = ViewType.CHART,
+            records = listOf(RecordSelection(PermissionsViewModel.CLASSES.first()))
+        )
+        HealthDataWidgetUpdater.updateWidgetWithLoaders(
+            context = app,
+            appWidgetId = 42,
+            manager = mockk<AppWidgetManager>(relaxed = true),
+            bindingLoader = object : HealthDataWidgetUpdater.WidgetBindingLoader {
+                override suspend fun hasAnyViews(context: Context) = true
+                override suspend fun loadBinding(context: Context, appWidgetId: Int) =
+                    HealthDataWidgetUpdater.WidgetBindingLoadResult.BoundView(view.id, "Steps", view)
+            },
+            seriesLoader = object : HealthDataWidgetUpdater.WidgetSeriesLoader {
+                override suspend fun loadSeries(context: Context, view: DataView) = result
+            }
+        )
+    }
+
+    private fun jobScheduler() = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+
+    private fun pendingJobLatencies(): List<Long> = jobScheduler().allPendingJobs.map { it.minLatencyMillis }
 }
