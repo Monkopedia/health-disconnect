@@ -58,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -65,7 +66,19 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+enum class PermissionGrant {
+    /** The grant check has not answered yet. */
+    Unknown,
+
+    /** Permissions are missing and the user has not chosen to ignore them. */
+    Needed,
+
+    /** Permissions are granted, or the user chose to continue without them. */
+    Granted
+}
 
 class PermissionsViewModel(
     context: Application,
@@ -130,20 +143,48 @@ class PermissionsViewModel(
         } else {
             flowOf(emptySet())
         }
-    val needsPermissions: Flow<Boolean>
-        get() = if (availabilityStatus == HealthConnectClient.SDK_AVAILABLE) {
-            combine(
-                grantedPermissions.map { granted -> granted.containsAll(PERMISSIONS) },
-                ignoredPermissions
-            ) { grantedPermissions, ignoredPermissions ->
-                !grantedPermissions && !ignoredPermissions
+    /**
+     * Whether the UI may proceed past the permission request. Starts at [PermissionGrant.Unknown]
+     * until the grant check answers (issue #94); the check itself never produces Unknown.
+     *
+     * Held here as a single [StateFlow] rather than rebuilt per read, so a composition recreated by
+     * a configuration change (rotation, theme, locale) sees the last answer at once instead of
+     * flashing the checking state for another IPC round trip. The upstream stays subscribed for
+     * [STOP_TIMEOUT] after the last collector leaves; once restarted, `onStart` in
+     * [grantedPermissions] re-checks the grant, and while it runs [onResult] re-checks it directly.
+     * The availability status is read on each upstream start, as it was on each read before.
+     */
+    val permissionGrant: StateFlow<PermissionGrant> = flow { emit(availabilityStatus) }
+        .flatMapLatest { status ->
+            if (status == HealthConnectClient.SDK_AVAILABLE) {
+                combine(
+                    grantedPermissions.map { granted -> granted.containsAll(PERMISSIONS) },
+                    ignoredPermissions
+                ) { grantedPermissions, ignoredPermissions ->
+                    if (grantedPermissions || ignoredPermissions) PermissionGrant.Granted else PermissionGrant.Needed
+                }
+            } else {
+                flowOf(PermissionGrant.Granted)
             }
-        } else {
-            flowOf(false)
         }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), PermissionGrant.Unknown)
 
     fun ignorePermissions() {
         ignoredPermissions.value = true
+    }
+
+    /**
+     * Re-checks the grant now, keeping the last answer until the check returns. Called each time
+     * the screen resumes, since the user may have changed the grant in Health Connect's settings
+     * while the upstream stayed subscribed (under [STOP_TIMEOUT] away), which would otherwise hold
+     * the old answer until the next [CHECK_RATE] poll. Skipped while no answer exists yet, since
+     * the upstream's first check is still running then.
+     */
+    fun recheck() {
+        if (permissionGrant.value == PermissionGrant.Unknown) return
+        viewModelScope.launch {
+            checkTrigger.emit(Unit)
+        }
     }
 
     fun onResult(granted: Set<String>) {
@@ -164,6 +205,7 @@ class PermissionsViewModel(
 
     companion object {
         private val CHECK_RATE = 30.seconds
+        private const val STOP_TIMEOUT = 5_000L
         const val HISTORY_PERMISSION = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
         const val BACKGROUND_PERMISSION = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
         val CLASSES = setOf(

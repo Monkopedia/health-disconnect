@@ -14,7 +14,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onAllNodesWithText
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,7 +35,7 @@ class PermissionsStateIntegrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_UNAVAILABLE
-        every { permissionsViewModel.needsPermissions } returns flowOf(false)
+        every { permissionsViewModel.permissionGrant } returns MutableStateFlow(PermissionGrant.Granted)
 
         renderPermissionsRoot(permissionsViewModel)
 
@@ -49,7 +48,7 @@ class PermissionsStateIntegrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED
-        every { permissionsViewModel.needsPermissions } returns flowOf(false)
+        every { permissionsViewModel.permissionGrant } returns MutableStateFlow(PermissionGrant.Granted)
         every { permissionsViewModel.launchUpdate() } just Runs
 
         renderPermissionsRoot(permissionsViewModel)
@@ -64,12 +63,12 @@ class PermissionsStateIntegrationTest {
     @Test
     fun permissionDenied_showsRequestScreenAndIgnoreMovesForwardToContent() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val needsPermissions = MutableStateFlow(true)
+        val permissionGrant = MutableStateFlow(PermissionGrant.Needed)
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_AVAILABLE
-        every { permissionsViewModel.needsPermissions } returns needsPermissions
+        every { permissionsViewModel.permissionGrant } returns permissionGrant
         every { permissionsViewModel.ignorePermissions() } answers {
-            needsPermissions.value = false
+            permissionGrant.value = PermissionGrant.Granted
         }
 
         val permittedText = "Permitted content"
@@ -89,7 +88,7 @@ class PermissionsStateIntegrationTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val permissionsViewModel = mockk<PermissionsViewModel>(relaxed = true)
         every { permissionsViewModel.availabilityStatus } returns HealthConnectClient.SDK_AVAILABLE
-        every { permissionsViewModel.needsPermissions } returns MutableStateFlow(false)
+        every { permissionsViewModel.permissionGrant } returns MutableStateFlow(PermissionGrant.Granted)
 
         val permittedText = "Permitted content"
         renderPermissionsRoot(permissionsViewModel, permittedText)
