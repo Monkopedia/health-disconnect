@@ -261,9 +261,10 @@ object HealthDataWidgetUpdater {
                 return
             }
             is WidgetSeriesLoadResult.Failure -> {
+                // Log the kind of failure, never the throwable. See errorLabel in StorageJson.kt.
                 logWidgetFlowError(
-                    "HealthDataWidgetUpdater.updateWidget aggregationFailed appWidgetId=$appWidgetId viewId=${view.id}",
-                    seriesLoadResult.exception
+                    "HealthDataWidgetUpdater.updateWidget aggregationFailed appWidgetId=$appWidgetId " +
+                        "viewId=${view.id} (${seriesLoadResult.exception.errorLabel()})"
                 )
                 manager.updateAppWidget(
                     appWidgetId,

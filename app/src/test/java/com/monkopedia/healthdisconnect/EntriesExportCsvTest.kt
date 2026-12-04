@@ -59,14 +59,63 @@ class EntriesExportCsvTest {
         )
         val since = Instant.parse("2026-01-15T00:00:00Z")
 
-        val truncated = buildAggregatedEntriesCsv(view, series, dataSince = since).lines()
+        val truncated = buildAggregatedEntriesCsv(
+            view,
+            series,
+            HealthDataModel.ChartLoadIssues(truncatedSince = since)
+        ).lines()
         val complete = buildAggregatedEntriesCsv(view, series).lines()
 
         // Issue #112: an export cut short by the record cap says so in every row; a complete one
         // leaves the column blank.
-        assertTrue(truncated.first().endsWith(",data_since"))
-        assertTrue(truncated[1].endsWith(",$since"))
-        assertTrue(complete[1].endsWith(","))
+        assertTrue(truncated.first().endsWith(",data_since,read_failure"))
+        assertTrue(truncated[1].endsWith(",$since,"))
+        assertTrue(complete[1].endsWith(",,"))
+    }
+
+    @Test
+    fun aggregatedCsvCarriesAFailedRead() {
+        val view = DataView(id = 1, type = ViewType.CHART, records = listOf(RecordSelection(WeightRecord::class)))
+        val series = listOf(
+            HealthDataModel.MetricSeries(
+                label = "Weight",
+                unit = "kilograms",
+                points = listOf(HealthDataModel.MetricPoint(LocalDate.of(2026, 2, 1), 71.5))
+            )
+        )
+
+        val csv = buildAggregatedEntriesCsv(
+            view,
+            series,
+            HealthDataModel.ChartLoadIssues(readFailure = HealthDataModel.ReadFailure.RATE_LIMITED)
+        ).lines()
+
+        // Issue #114: an export missing data because a read failed says so, not only the dialog.
+        assertTrue(csv[1].endsWith(",,RATE_LIMITED"))
+    }
+
+    @Test
+    fun rawCsvCarriesWhereAnIncompleteExportStartsAndWhy() {
+        val record = WeightRecord(
+            time = Instant.parse("2026-02-20T10:00:00Z"),
+            zoneOffset = null,
+            weight = Mass.kilograms(70.0),
+            metadata = Metadata.manualEntry()
+        )
+        val since = Instant.parse("2026-01-15T00:00:00Z")
+
+        val incomplete = buildRawEntriesCsv(
+            listOf(record),
+            issues = HealthDataModel.ChartLoadIssues(
+                readFailure = HealthDataModel.ReadFailure.OTHER,
+                truncatedSince = since
+            )
+        ).lines()
+        val complete = buildRawEntriesCsv(listOf(record)).lines()
+
+        assertTrue(incomplete.first().endsWith(",Weight,data_since,read_failure"))
+        assertTrue(incomplete[1].endsWith(",$since,OTHER"))
+        assertTrue(complete[1].endsWith(",,"))
     }
 
     @Test

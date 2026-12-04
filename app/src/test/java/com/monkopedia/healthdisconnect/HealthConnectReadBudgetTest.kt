@@ -391,6 +391,49 @@ class HealthConnectReadBudgetTest {
     }
 
     @Test
+    fun `a failed export read is reported so the export can say so`() = runBlocking {
+        // Quota for one call: the oldest-record probe, or the first raw page. The next call throws.
+        val aggregated = model(FakeStepsStore(quota = 1)).loadAggregatedSeriesForExport(stepsView(AggregationMode.SUM))
+        val raw = model(FakeStepsStore(quota = 1)).loadRawDataForExport(stepsView(AggregationMode.SUM))
+        val healthy = model(FakeStepsStore(days = 30)).loadRawDataForExport(stepsView(AggregationMode.SUM))
+
+        assertEquals(ReadFailure.RATE_LIMITED, aggregated.issues.readFailure)
+        assertEquals(ReadFailure.RATE_LIMITED, raw.issues.readFailure)
+        // The raw export keeps the page it read before the limit.
+        assertEquals(500, raw.records.size)
+        assertEquals(HealthDataModel.ChartLoadIssues(), healthy.issues)
+        assertEquals(30 * 1_000, healthy.records.size)
+    }
+
+    @Test
+    fun `the raw export stops at the chart cap and says where it starts`() = runBlocking {
+        val store = FakeStepsStore()
+
+        val export = model(store).loadRawDataForExport(stepsView(AggregationMode.SUM))
+
+        // Issue #114: the raw export read all 2,190 pages. It now keeps the chart's newest 100,000
+        // records per type (100,001 read, to tell "more exist") at 500 a page, and says so.
+        assertTrue("expected ≤ 201 calls, made ${store.calls}", store.calls <= 201)
+        assertEquals(HealthDataModel.MAX_CHART_RECORDS, export.records.size)
+        val shownDays = Duration.between(export.issues.truncatedSince!!, NOW).toDays()
+        assertTrue("truncated at $shownDays days", shownDays in 99..100)
+        assertNull(export.issues.readFailure)
+    }
+
+    @Test
+    fun `the widget reports a failed read instead of no data`() = runBlocking {
+        val store = FakeStepsStore(quota = 0)
+
+        val failure = runCatching { model(store).loadAggregatedSeriesForWidget(stepsView(AggregationMode.SUM)) }
+
+        // Issue #114: only a missing permission was reported; a widget whose reads all failed
+        // drew "no data". It now throws, and the widget says it could not refresh.
+        val exception = failure.exceptionOrNull() as Exception
+        assertTrue(exception !is HealthDataPermissionDeniedException)
+        assertEquals(ReadFailure.RATE_LIMITED, ReadFailure.of(exception))
+    }
+
+    @Test
     fun `the widget still reports a missing read permission`() = runBlocking {
         val store = FakeStepsStore(quota = 0, overQuota = { SecurityException("no read permission") })
 

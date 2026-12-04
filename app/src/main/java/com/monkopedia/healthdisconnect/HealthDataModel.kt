@@ -125,7 +125,7 @@ class HealthDataModel @JvmOverloads constructor(
     /** A chart's series, and what they could not include. */
     data class LoadedSeries(val series: List<MetricSeries>, val issues: ChartLoadIssues)
 
-    /** One range's entries, newest first, and what they could not include. */
+    /** Entries, newest first, and what they could not include. */
     data class LoadedEntries(val records: List<Record>, val issues: ChartLoadIssues)
 
     /** When a band bucket's max and min were recorded. */
@@ -172,9 +172,6 @@ class HealthDataModel @JvmOverloads constructor(
         }
     }
 
-    private val recordLoader: suspend (DataView, ((List<Record>) -> Unit)?) -> List<Record> = { view, onPartial ->
-        recordLoaderOverride?.invoke(view, onPartial) ?: loadRecordsForView(view, onPartial)
-    }
     private val listedRecordLoader: suspend (DataView, ((List<Record>) -> Unit)?) -> List<Record> =
         { view, onPartial ->
             recordLoaderOverride?.invoke(view, onPartial)
@@ -385,10 +382,14 @@ class HealthDataModel @JvmOverloads constructor(
         )
     }
 
-    suspend fun loadRawDataForExport(view: DataView): List<Record> {
-        return withContext(ioDispatcher) {
-            recordLoader(view, null)
-        }
+    /**
+     * The view's raw records over its time window, newest first, with what they could not include:
+     * at most [MAX_CHART_RECORDS] per record type, the cap its chart reads under, so an export of
+     * years of fine-grained data cannot make thousands of Health Connect reads (issue #114).
+     */
+    suspend fun loadRawDataForExport(view: DataView): LoadedEntries = withContext(ioDispatcher) {
+        val start = windowStart(view.chartSettings.timeWindow) ?: Instant.EPOCH
+        readNewestEntries(view, start, timeProvider.now(), MAX_CHART_RECORDS)
     }
 
     suspend fun loadRawDataForWidget(view: DataView): List<Record> {
@@ -437,17 +438,36 @@ class HealthDataModel @JvmOverloads constructor(
      * it buckets by.
      */
     fun collectEntriesInRange(view: DataView, range: ChartRange): Flow<LoadedEntries> = flow {
+        emit(
+            readNewestEntries(view, range.start, range.end, MAX_LISTED_RECORDS) { at ->
+                at != null && at >= range.start && at < range.end
+            }
+        )
+    }.flowOn(ioDispatcher)
+
+    /**
+     * [view]'s records in [start]..[end], newest first, at most [limit] per record type, keeping
+     * those whose timestamp [keep] accepts. [ChartLoadIssues.truncatedSince] says where a type
+     * stopped at [limit], and a failed read keeps what was read before it.
+     */
+    private suspend fun readNewestEntries(
+        view: DataView,
+        start: Instant,
+        end: Instant,
+        limit: Int,
+        keep: (Instant?) -> Boolean = { true }
+    ): LoadedEntries {
         val types = view.records.mapNotNull { PermissionsViewModel.classForFqn(it.fqn) }.distinct()
         val records = mutableListOf<Record>()
         var issues = ChartLoadIssues()
         for (cls in types) {
             try {
                 var oldest: Instant? = null
-                val truncated = readNewestRecords(cls, range.start, range.end, MAX_LISTED_RECORDS) { page ->
+                val truncated = readNewestRecords(cls, start, end, limit) { page ->
                     page.filterTo(records) { record ->
-                        val at = recordTimestamp(record) ?: return@filterTo false
-                        oldest = minOf(oldest ?: at, at)
-                        at >= range.start && at < range.end
+                        val at = recordTimestamp(record)
+                        if (at != null) oldest = minOf(oldest ?: at, at)
+                        keep(at)
                     }
                 }
                 oldest?.takeIf { truncated }?.let { issues = issues.withTruncation(it) }
@@ -456,35 +476,41 @@ class HealthDataModel @JvmOverloads constructor(
                     throw exception
                 }
                 // Log the kind of failure, never the throwable. See errorLabel in StorageJson.kt.
-                Log.w(LOG_TAG, "Failed to read entries in range for ${cls.simpleName} (${exception.errorLabel()})")
+                Log.w(LOG_TAG, "Failed to read entries for ${cls.simpleName} (${exception.errorLabel()})")
                 issues = issues.withFailure(exception)
             }
         }
-        emit(LoadedEntries(records.sortedByDescending { recordTimestamp(it) ?: Instant.EPOCH }, issues))
-    }.flowOn(ioDispatcher)
+        return LoadedEntries(records.sortedByDescending { recordTimestamp(it) ?: Instant.EPOCH }, issues)
+    }
 
     /**
      * The view's series exactly as its chart draws them — see [chartSeries] — so a widget never
-     * shows a different total from the app. Throws [HealthDataPermissionDeniedException] when
-     * nothing could be drawn because a read permission is missing.
+     * shows a different total from the app. When nothing could be drawn, throws
+     * [HealthDataPermissionDeniedException] if a read permission is missing, or else the failure of
+     * any other read (an exhausted read quota, say), so the widget says it could not refresh
+     * rather than that there is no data (issue #114).
      *
      * Unlike the chart and the export, the widget does not say when a series was cut short by
-     * [MAX_CHART_RECORDS] or a read failed for any other reason: it is a small background-refreshed
-     * surface, and the app's chart for the same view says so.
+     * [MAX_CHART_RECORDS] or partly failed to read: it is a small background-refreshed surface,
+     * and the app's chart for the same view says so.
      */
     suspend fun loadAggregatedSeriesForWidget(view: DataView): List<MetricSeries> {
         val deniedRecordTypes = mutableSetOf<String>()
+        var readFailure: Exception? = null
         val series = chartSeries(
             view = view,
             onReadFailure = { cls, exception ->
                 if (exception is SecurityException) {
                     deniedRecordTypes.add(cls.qualifiedName ?: cls.simpleName.orEmpty())
+                } else {
+                    readFailure = exception
                 }
             },
             onTruncated = {}
         ).last()
-        if (series.isEmpty() && deniedRecordTypes.isNotEmpty()) {
-            throw HealthDataPermissionDeniedException(deniedRecordTypes)
+        if (series.isEmpty()) {
+            if (deniedRecordTypes.isNotEmpty()) throw HealthDataPermissionDeniedException(deniedRecordTypes)
+            readFailure?.let { throw it }
         }
         return series
     }

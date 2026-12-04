@@ -139,7 +139,10 @@ class RawEntriesCsvCompletenessTest {
         val pre129 = "record_type,record_fqn,timestamp,DietaryFiber,Energy,Name,Protein,Sugar," +
             "TotalCarbohydrate,TotalFat,"
         assertTrue(header, header.startsWith(pre129))
-        assertTrue(header.substringAfter(pre129).split(",").let { it == it.sorted() })
+        // Then the newer value columns, sorted, then why an export may be incomplete (#114).
+        val issueColumns = ",data_since,read_failure"
+        assertTrue(header, header.endsWith(issueColumns))
+        assertTrue(header.substringAfter(pre129).removeSuffix(issueColumns).split(",").let { it == it.sorted() })
     }
 
     private fun sampleSeriesRecords(): List<Record> = listOf<Record>(
