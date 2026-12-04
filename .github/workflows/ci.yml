@@ -34,6 +34,32 @@ jobs:
       # once. The reasoning that used to live here is now in that action.
       - uses: ./.github/actions/gradle-setup
 
+      # Robolectric downloads its android-all jars from Maven Central at test time, outside
+      # Gradle's dependency cache, and Maven Central throttles GitHub runners (HTTP 429 on every
+      # fetch failed #156's run). Cache them under ~/.m2. Which jars it fetches is pinned by the
+      # Robolectric version and the SDK levels the tests run at (targetSdk, plus any @Config(sdk)),
+      # so the key carries the version and targetSdk; restore-keys lets a targetSdk bump start
+      # from the previous jars and save the superset. A @Config(sdk) level added later downloads
+      # on each run until one of those two changes.
+      - name: Read Robolectric cache key
+        id: robolectric
+        run: |
+          VERSION=$(sed -nE 's/^robolectric = "([^"]+)"/\1/p' gradle/libs.versions.toml)
+          TARGET_SDK=$(sed -nE 's/^ *targetSdk = ([0-9]+)/\1/p' app/build.gradle.kts)
+          if [ -z "$VERSION" ] || [ -z "$TARGET_SDK" ]; then
+            echo "::error::robolectric version or targetSdk not found (got '$VERSION', '$TARGET_SDK')"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "target_sdk=$TARGET_SDK" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Robolectric android-all jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ steps.robolectric.outputs.version }}-sdk${{ steps.robolectric.outputs.target_sdk }}
+          restore-keys: robolectric-${{ steps.robolectric.outputs.version }}-
+
       - name: Run unit tests
         run: ./gradlew testProdDebugUnitTest
 
